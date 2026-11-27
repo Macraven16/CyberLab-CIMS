@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "cims-api",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "cd /Users/bantwigyawu/Desktop/CyberLab-CIMS/api && set -a && . ../.env.native && set +a && exec ../.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000"],
+      "port": 8000
+    },
+    {
+      "name": "cims-web",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "cd /Users/bantwigyawu/Desktop/CyberLab-CIMS/web && exec /opt/homebrew/bin/npm run dev"],
+      "port": 3000
+    }
+  ]
+}

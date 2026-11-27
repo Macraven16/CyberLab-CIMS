@@ -1,0 +1,43 @@
+# CyberLab CIMS — Local PC Testing Edition
+#   docker compose up -d --build      → http://localhost:3000
+name: cyberlab-cims
+
+services:
+  db:
+    image: postgres:16-alpine
+    env_file: .env.local
+    environment:
+      POSTGRES_DB: cyberlab
+      POSTGRES_USER: cims_owner
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cims_owner -d cyberlab"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    env_file: .env.local
+    ports: ["9000:9000", "9001:9001"]
+    volumes: [miniodata:/data]
+
+  api:
+    build: { context: ., dockerfile: api/Dockerfile }
+    env_file: .env.local
+    ports: ["8000:8000"]
+    volumes: ["./local_evidence_store:/srv/local_evidence_store"]
+    depends_on:
+      db: { condition: service_healthy }
+      minio: { condition: service_started }
+
+  web:
+    build: ./web
+    ports: ["3000:3000"]
+    depends_on: [api]
+
+volumes:
+  pgdata:
+  miniodata:

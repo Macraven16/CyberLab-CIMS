@@ -1,0 +1,375 @@
+"""One-click reset & seed for CyberLab CIMS Local PC Testing Edition.
+
+    python seed_local.py            # drop + recreate all 13 tables, triggers, grants, synthetic data
+    python seed_local.py --if-empty # only seed if the database has never been seeded (container start)
+
+Runs as the database OWNER. All data is synthetic and non-sensitive.
+"""
+import io
+import os
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import psycopg
+from psycopg import sql as pgsql
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+sys.path.insert(0, str(Path(__file__).parent))
+from app.config import settings  # noqa: E402
+from app.security import hash_secret  # noqa: E402
+
+SEED_PASSWORD = os.getenv("SEED_PASSWORD", "CyberLab!2026")
+NOW = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+TODAY = NOW.date()
+
+
+def ago(days: float, hours: float = 0) -> datetime:
+    return NOW - timedelta(days=days, hours=hours)
+
+
+def schema_file() -> Path:
+    for p in (Path(__file__).parent / "db" / "schema.sql", Path(__file__).parent.parent / "db" / "schema.sql"):
+        if p.exists():
+            return p
+    raise FileNotFoundError("db/schema.sql not found")
+
+
+def connect(retries: int = 30) -> psycopg.Connection:
+    for i in range(retries):
+        try:
+            return psycopg.connect(settings.OWNER_DATABASE_URL, row_factory=dict_row, autocommit=False,
+                                   options="-c timezone=UTC")
+        except psycopg.OperationalError as exc:
+            print(f"[seed] waiting for PostgreSQL ({i + 1}/{retries}): {exc.__class__.__name__}")
+            time.sleep(2)
+    raise SystemExit("[seed] PostgreSQL not reachable")
+
+
+USERS = [
+    # email, name, role, badge, pin
+    ("manager@cyberlab.local", "Abena Owusu", "LAB_MANAGER", "MGR-001", "1001"),
+    ("custodian@cyberlab.local", "Yaw Asante", "CUSTODIAN", "CUS-101", "1101"),
+    ("defr.kofi@cyberlab.local", "Kofi Mensah", "DEFR", "DFR-201", "2201"),
+    ("des.ama@cyberlab.local", "Ama Boateng", "DES", "DES-301", "3301"),
+    ("des.kwame@cyberlab.local", "Kwame Adjei", "DES", "DES-302", "3302"),
+    ("reviewer@cyberlab.local", "Efua Darko", "REVIEWER", "REV-401", "4401"),
+    ("auditor@cyberlab.local", "Kwesi Appiah", "AUDITOR", "AUD-501", "5501"),
+]
+
+CERTS = [
+    # badge, discipline, name, issuer, issued_days_ago, expires_in_days
+    ("DES-301", "mobile", "Cellebrite Certified Physical Analyst (CCPA)", "Cellebrite", 400, 330),
+    ("DES-301", "computer", "EnCase Certified Examiner (EnCE)", "OpenText", 300, 430),
+    ("DES-301", "network", "GIAC Certified Intrusion Analyst (GCIA)", "GIAC", 200, 250),
+    ("DES-302", "mobile", "Cellebrite Certified Physical Analyst (CCPA)", "Cellebrite", 765, -35),   # EXPIRED (TC-07)
+    ("DES-302", "computer", "AccessData Certified Examiner (ACE)", "Exterro", 180, 185),
+    ("DFR-201", "computer", "ISO/IEC 27037 Digital Evidence First Responder", "National Cyber Academy", 120, 245),
+    ("REV-401", "mobile", "Cellebrite Certified Mobile Examiner (CCME)", "Cellebrite", 150, 215),
+    ("REV-401", "computer", "GIAC Certified Forensic Examiner (GCFE)", "GIAC", 90, 640),
+    ("REV-401", "network", "GIAC Network Forensic Analyst (GNFA)", "GIAC", 60, 670),
+]
+
+EQUIPMENT = [
+    # tag, name, type, make_model, serial, last_cal_days_ago, due_in_days
+    ("WB-001", "Hardware write-blocker (SATA/IDE)", "write_blocker", "Tableau T35u", "TB35U-77812", 165, 200),
+    ("WB-002", "Hardware write-blocker (USB 3.0)", "write_blocker", "Tableau T8u", "TB8U-55103", 345, 20),
+    ("WB-004", "Hardware write-blocker (NVMe)", "write_blocker", "CRU WiebeTech Forensic UltraDock", "WTD-90417", 410, -45),  # EXPIRED (TC-08)
+    ("WS-001", "Forensic workstation", "workstation", "FRED Forensic Recovery Workstation", "FRED-2231", 65, 300),
+    ("MK-001", "Mobile extraction toolkit", "mobile_kit", "Cellebrite UFED 4PC kit", "UFED-66120", 245, 120),
+    ("IM-001", "Hardware forensic imager", "imager", "Logicube Falcon-NEO", "FNEO-30451", 275, 90),
+]
+
+# n, title, discipline, status, lead, supports, created_days_ago, closed_days_ago, agency, offence, priority
+CASES = [
+    (1, "Business email compromise — port logistics supplier", "computer", "Completed", "DES-301", ["DFR-201"], 62, 30, "CID Financial Crimes", "Fraud by false pretences", "High"),
+    (2, "WhatsApp sextortion complaint — handset review", "mobile", "Released", "DES-301", [], 55, 21, "Regional Police Command", "Extortion", "High"),
+    (3, "Ransomware intrusion — district hospital", "network", "Completed", "DES-301", ["DFR-201"], 48, 12, "National CERT", "Unauthorised access", "Urgent"),
+    (4, "Online romance scam — seized laptop", "computer", "Released", "DES-302", [], 70, 40, "CID Fraud Unit", "Obtaining by deception", "Normal"),
+    (5, "Mobile-money SIM-swap syndicate", "mobile", "In Examination", "DES-301", ["DFR-201"], 14, None, "CID Financial Crimes", "SIM-swap fraud", "Urgent"),
+    (6, "Crypto investment fraud — seized laptop", "computer", "In Examination", "DES-302", ["DES-301"], 25, None, "Economic & Organised Crime Office", "Investment fraud", "High"),
+    (7, "Insider data theft — telecom employee", "computer", "Peer Review", "DES-301", [], 30, None, "Telecom Regulator Referral", "Unlawful data disclosure", "Normal"),
+    (8, "Cyber-stalking — seized handset", "mobile", "In Examination", "DES-302", [], 20, None, "Domestic Violence Unit", "Cyber-stalking", "High"),
+    (9, "Government website defacement", "network", "In Examination", "DFR-201", ["DES-301"], 10, None, "National CERT", "Unauthorised modification", "High"),
+    (10, "Phishing kit hosting — reported domain", "computer", "Intake", "DFR-201", [], 2, None, "Bank Fraud Desk Referral", "Phishing", "Normal"),
+    (11, "Cloud account takeover — SME payroll", "cloud", "Queued", None, [], 4, None, "CID Financial Crimes", "Account takeover", "Normal"),
+    (12, "Narcotics communications — locked handsets", "mobile", "Pending Reprocessing", "DES-301", [], 6, None, "Narcotics Control", "Drug trafficking", "Urgent"),
+]
+
+ENTITIES = {
+    1: [("suspect", "J. Okafor (alias 'Port Agent')"), ("email", "accounts@p0rtlogistics-pay.example"), ("ip_address", "185.220.101.44"), ("victim", "Harbour Freight Ltd")],
+    2: [("victim", "Anonymous complainant #A-221"), ("phone", "+233 20 000 0142")],
+    3: [("ip_address", "45.137.21.9"), ("crypto_wallet", "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh"), ("victim", "District Hospital IT")],
+    5: [("suspect", "K. Tetteh"), ("suspect", "Unknown SIM vendor 'Boss T'"), ("phone", "+233 24 000 7781"), ("crypto_wallet", "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE")],
+    6: [("crypto_wallet", "0x9f8F72aA9304c8B593d555F12eF6589cC3A579A2"), ("domain", "goldyield-invest.example"), ("suspect", "E. Quaye")],
+    7: [("suspect", "Telecom staff ID T-4471"), ("email", "dropbox.transfer77@example.com")],
+    8: [("victim", "Complainant #DV-093"), ("suspect", "Ex-partner (name withheld)")],
+    9: [("ip_address", "103.75.190.12"), ("domain", "ministry-portal.gov.example"), ("suspect", "Group 'GhostByte'")],
+    10: [("domain", "secure-login-bankgh.example"), ("ip_address", "91.243.44.17")],
+    11: [("email", "payroll-admin@sme-client.example"), ("ip_address", "102.176.65.3")],
+    12: [("suspect", "M. Owusu-Ansah"), ("phone", "+233 55 000 3390")],
+}
+
+# case n -> list of exhibits: (category, make, model, serial, rack, shelf, locker, extra)
+EXHIBITS = {
+    1: [("laptop", "Dell", "Latitude 5420", "DL5420-8812XK", "Rack 1", "Shelf A", "Locker 01", {}),
+        ("usb", "SanDisk", "Ultra 64GB", "SDU64-44120", "Rack 1", "Shelf A", "Locker 02", {})],
+    2: [("smartphone", "Samsung", "Galaxy A54", "IMEI 356789104455120", "Rack 1", "Shelf A", "Faraday F1", {})],
+    3: [("ssd", "Samsung", "870 EVO 1TB", "S6PNNM0T401233", "Rack 1", "Shelf B", "Locker 04", {}),
+        ("usb", "Kingston", "DataTraveler 32GB", "KDT32-99017", "Rack 1", "Shelf B", "Locker 05", {})],
+    4: [("laptop", "HP", "ProBook 450 G8", "HPPB450-5CD12", "Rack 1", "Shelf C", "Locker 07", {})],
+    5: [("smartphone", "Tecno", "Camon 20", "IMEI 352104118845671", "Rack 1", "Shelf B", "Faraday F2", {}),
+        ("smartphone", "Infinix", "Hot 30", "IMEI 359911204477813", "Rack 1", "Shelf B", "Faraday F2", {}),
+        ("usb", "Transcend", "JetFlash 16GB", "TJF16-22841", "Rack 1", "Shelf C", "Locker 08", {})],
+    6: [("laptop", "Lenovo", "ThinkPad T14", "LNVT14-PF3XQ2", "Rack 2", "Shelf A", "Locker 10", {}),
+        ("ssd", "Crucial", "MX500 500GB", "CT500MX-2211", "Rack 2", "Shelf A", "Locker 11", {})],
+    7: [("usb", "Kingston", "IronKey 32GB", "IKY32-77120", "Rack 2", "Shelf B", "Locker 12", {}),
+        ("laptop", "Apple", "MacBook Air M1", "C02FX1Q0Q6L4", "Rack 2", "Shelf B", "Locker 13", {})],
+    8: [("smartphone", "Apple", "iPhone 12", "IMEI 353012114560098", "Rack 2", "Shelf A", "Faraday F3", {})],
+    9: [("ssd", "Western Digital", "Blue SN570 1TB", "WD-22A0915", "Rack 2", "Shelf C", "Locker 14", {"seal_intact": False})],
+    10: [("laptop", "Acer", "Aspire 5", "ACR-NXA1234", "Rack 2", "Shelf C", "Locker 15", {})],
+    12: [("smartphone", "Apple", "iPhone 14 Pro", "IMEI 356120334410982", "Rack 2", "Shelf B", "Faraday F4", {"reprocessing_status": "encrypted"}),
+         ("smartphone", "Samsung", "Galaxy S22", "IMEI 350077129980451", "Rack 2", "Shelf B", "Faraday F4", {"reprocessing_status": "locked"})],
+}
+
+# case n -> work logs: (days_ago, badge, type, hours, notes, equipment_tag or None)
+WORKLOGS = {
+    1: [(60, "DFR-201", "field_update", 3.0, "Seized laptop and USB at supplier office under warrant; photographed in situ, sealed bags T-10021/T-10022.", None),
+        (58, "DES-301", "acquisition", 4.0, "E01 imaged via write-blocker; SHA-256 verified source = image.", "WB-001"),
+        (52, "DES-301", "exam_note", 6.5, "Recovered spoofed invoice templates and mailbox rules forwarding to external address.", None),
+        (40, "DES-301", "work_update", 3.0, "Draft report prepared; timeline of 14 fraudulent payment requests.", None)],
+    2: [(54, "DES-301", "acquisition", 2.5, "Logical + file-system extraction completed.", "MK-001"),
+        (45, "DES-301", "exam_note", 5.0, "Identified extortion chat threads and payment requests; exported to report.", None)],
+    3: [(47, "DFR-201", "field_update", 5.0, "On-site triage at hospital; collected boot SSD and admin USB.", None),
+        (45, "DES-301", "acquisition", 3.5, "SSD imaged; ransomware binary hash recorded.", "WB-002"),
+        (30, "DES-301", "exam_note", 7.0, "Lateral movement reconstructed from event logs; C2 IP identified.", None)],
+    4: [(68, "DES-302", "acquisition", 3.0, "Laptop imaged (pre-dated mobile cert expiry; computer cert valid).", "WB-001"),
+        (55, "DES-302", "exam_note", 6.0, "Chat logs with victims recovered from browser artefacts.", None)],
+    5: [(13, "DFR-201", "field_update", 4.0, "Two handsets and a USB recovered at vendor kiosk; Faraday bags applied on scene.", None),
+        (11, "DES-301", "acquisition", 3.0, "Tecno handset extraction (logical).", "MK-001"),
+        (6, "DES-301", "exam_note", 4.5, "SIM-swap request SMS templates located; correlating with telco logs.", None),
+        (3, "DFR-201", "work_update", 2.0, "Obtained telco subscriber records via production order.", None),
+        (1, "DES-301", "exam_note", 3.0, "Infinix handset parsing in progress; wallet addresses extracted.", None)],
+    6: [(24, "DES-302", "acquisition", 3.5, "Laptop SSD imaged.", "WB-001"),
+        (15, "DES-301", "work_update", 2.0, "Assisted with wallet clustering.", None),
+        (9, "DES-302", "exam_note", 4.0, "Browser wallet extensions recovered; awaiting exchange KYC response.", None)],
+    7: [(28, "DES-301", "acquisition", 2.0, "USB and MacBook imaged.", "WB-002"),
+        (18, "DES-301", "exam_note", 6.0, "Exfiltration of 41,200 subscriber records traced to USB.", None),
+        (2, "DES-301", "exam_note", 1.5, "Final report submitted for peer review.", None)],
+    8: [(19, "DES-302", "acquisition", 2.5, "Handset acquired before CCPA certification lapsed.", "MK-001"),
+        (8, "DES-302", "exam_note", 3.0, "Location-sharing app artefacts identified; awaiting recertification.", None)],
+    9: [(9, "DFR-201", "field_update", 5.0, "Web server SSD collected; NOTE tamper seal found broken at check-in.", None),
+        (5, "DES-301", "work_update", 2.0, "Web logs pulled from hosting provider (no device imaging until NCW resolved).", None),
+        (1, "DFR-201", "work_update", 1.5, "Coordinated with CERT on defacement IOCs.", None)],
+    10: [(1, "DFR-201", "field_update", 1.0, "Intake request filed; awaiting lab acceptance.", None)],
+    12: [(5, "DES-301", "work_update", 1.0, "Both handsets passcode-locked; iPhone shows full-disk encryption.", None),
+         (3, "DES-301", "status_note", 0.5, "Moved to Pending Reprocessing — awaiting brute-force license.", None)],
+}
+
+
+class _Upload:
+    def __init__(self, name: str, data: bytes, ctype: str = "application/octet-stream"):
+        self.filename, self.file, self.content_type = name, io.BytesIO(data), ctype
+
+
+def seed(conn: psycopg.Connection) -> None:
+    cur = conn.cursor()
+    # --- roles & schema
+    cur.execute("SELECT 1 FROM pg_roles WHERE rolname = 'cims_app'")
+    if cur.fetchone():
+        cur.execute(pgsql.SQL("ALTER ROLE cims_app WITH LOGIN PASSWORD {}").format(pgsql.Literal(settings.APP_DB_PASSWORD)))
+    else:
+        cur.execute(pgsql.SQL("CREATE ROLE cims_app WITH LOGIN PASSWORD {} NOSUPERUSER NOCREATEDB NOCREATEROLE").format(
+            pgsql.Literal(settings.APP_DB_PASSWORD)))
+    cur.execute("ALTER ROLE cims_app SET search_path = cims, public")
+    cur.execute(schema_file().read_text())
+    cur.execute("SET search_path = cims, public")
+
+    # Seeding historic records: temporarily disable the gates that would block back-dated history.
+    cur.execute("ALTER TABLE officer_work_logs DISABLE TRIGGER owl_gate")
+    cur.execute("ALTER TABLE case_assignments DISABLE TRIGGER ca_competence")
+
+    # --- users
+    uid, badge_of = {}, {}
+    for email, name, role, badge, pin in USERS:
+        cur.execute("INSERT INTO users (email, full_name, role, badge_number, password_hash, pin_hash, created_at) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                    (email, name, role, badge, hash_secret(SEED_PASSWORD), hash_secret(pin), ago(120)))
+        uid[badge] = cur.fetchone()["id"]
+        badge_of[uid[badge]] = badge
+    mgr, cus = uid["MGR-001"], uid["CUS-101"]
+
+    for badge, disc, name, issuer, issued, expires in CERTS:
+        cur.execute("INSERT INTO certifications (user_id, discipline, name, issuer, issued_on, expires_on) VALUES (%s,%s,%s,%s,%s,%s)",
+                    (uid[badge], disc, name, issuer, TODAY - timedelta(days=issued), TODAY + timedelta(days=expires)))
+
+    eq = {}
+    for tag, name, typ, mm, serial, last, due in EQUIPMENT:
+        cur.execute("INSERT INTO lab_equipment (asset_tag, name, equipment_type, make_model, serial_number, last_calibrated, calibration_due, notes) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                    (tag, name, typ, mm, serial, TODAY - timedelta(days=last), TODAY + timedelta(days=due),
+                     "Calibration EXPIRED — must not be used for acquisitions" if due < 0 else ""))
+        eq[tag] = cur.fetchone()["id"]
+
+    # --- cases, assignments, entities
+    year = NOW.strftime("%Y")
+    case_id, case_meta = {}, {}
+    for n, title, disc, status, lead, supports, created, closed, agency, offence, prio in CASES:
+        num = f"CYB-{year}-{n:04d}"
+        cur.execute("""INSERT INTO cases (case_number, title, description, discipline, priority, status, requesting_agency, offence,
+                                          created_by, created_at, updated_at, closed_at)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                    (num, title, f"Synthetic test case for local UAT — {offence.lower()}.", disc, prio, status, agency, offence,
+                     uid["DFR-201"] if n in (10,) else mgr, ago(created), ago(closed or 0), closed and ago(closed)))
+        case_id[n] = cur.fetchone()["id"]
+        case_meta[n] = {"created": created, "closed": closed, "status": status, "number": num, "lead": lead}
+        if lead:
+            cur.execute("INSERT INTO case_assignments (case_id, user_id, assignment, assigned_by, assigned_at, reason) "
+                        "VALUES (%s,%s,'lead',%s,%s,'Initial allocation')", (case_id[n], uid[lead], mgr, ago(created - 0.2)))
+        for s in supports:
+            cur.execute("INSERT INTO case_assignments (case_id, user_id, assignment, assigned_by, assigned_at, reason) "
+                        "VALUES (%s,%s,'support',%s,%s,'Supporting officer')", (case_id[n], uid[s], mgr, ago(created - 0.3)))
+        for etype, val in ENTITIES.get(n, []):
+            cur.execute("INSERT INTO case_entities (case_id, entity_type, value, created_by, created_at) VALUES (%s,%s,%s,%s,%s)",
+                        (case_id[n], etype, val, mgr, ago(created - 0.1)))
+    cur.execute("SELECT setval('case_number_seq', %s)", (len(CASES),))
+
+    # --- exhibits & chain of custody (hash-chain trigger stays ACTIVE)
+    def coc(ex_id, action, frm, to, loc, notes, when, rp=True, cp=True, rec=None):
+        cur.execute("""INSERT INTO chain_of_custody (exhibit_id, action, from_user_id, to_user_id, location, notes,
+                              releasing_pin_ok, receiving_pin_ok, recorded_by, event_at)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (ex_id, action, frm, to, loc, notes, rp, cp, rec or cus, when))
+
+    ex_count = 0
+    exhibit_ids = {}
+    for n, items in EXHIBITS.items():
+        m = case_meta[n]
+        for i, (cat, make, model, serial, rack, shelf, locker, extra) in enumerate(items, 1):
+            num = f"{m['number']}-E{i:02d}"
+            seal = f"TS-{20000 + n * 10 + i}"
+            faraday = cat == "smartphone"
+            cur.execute("""INSERT INTO exhibits (exhibit_number, case_id, category, make, model, serial_imei, description, tamper_seal_no,
+                                  seal_intact, requires_faraday, vault, rack, shelf, locker, status, current_holder_id,
+                                  reprocessing_status, registered_by, created_at)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'Vault A',%s,%s,%s,'in_vault',%s,%s,%s,%s) RETURNING id""",
+                        (num, case_id[n], cat, make, model, serial, f"{make} {model} seized for {m['number']}", seal,
+                         extra.get("seal_intact", True), faraday, rack, shelf, locker, cus,
+                         extra.get("reprocessing_status", "none"), cus, ago(m["created"] - 0.1)))
+            ex = cur.fetchone()["id"]
+            exhibit_ids[num] = ex
+            ex_count += 1
+            loc = f"Vault A / {rack} / {shelf} / {locker}"
+            t0 = m["created"] - 0.1
+            seal_note = "" if extra.get("seal_intact", True) else " — TAMPER SEAL BROKEN ON ARRIVAL"
+            coc(ex, "intake", uid["DFR-201"], cus, loc, f"Received from DEFR at lab intake, seal {seal}{seal_note}", ago(t0))
+            holder, status = cus, "in_vault"
+            lead = m["lead"]
+            examiner = uid[lead] if lead and lead.startswith("DES") else uid["DES-301"]
+            if m["status"] in ("Completed", "Released", "In Examination", "Peer Review") and n != 9:
+                coc(ex, "check_out", cus, examiner, "Examination Lab 1", "Released to examiner for acquisition", ago(t0 - 1))
+                if m["status"] in ("Completed", "Released", "Peer Review") or (n == 6 and i == 2):
+                    coc(ex, "check_in", examiner, cus, loc, "Returned to vault after imaging", ago(t0 - 3))
+                    if n == 1 and i == 1:  # extra cycle so TC-10 has a rich (5-event) chain
+                        coc(ex, "check_out", cus, examiner, "Examination Lab 2", "Re-examination of mailbox artefacts", ago(t0 - 8))
+                        coc(ex, "check_in", examiner, cus, loc, "Returned to vault", ago(t0 - 12))
+                else:
+                    holder, status = examiner, "checked_out"
+            if m["status"] == "Released":
+                coc(ex, "release", cus, None, "Lab front desk",
+                    "Released to investigating officer (CID) on court order — receipt #R-" + str(4400 + n), ago(m["closed"] - 1), cp=False)
+                holder, status = None, "released"
+            cur.execute("UPDATE exhibits SET current_holder_id = %s, status = %s WHERE id = %s", (holder, status, ex))
+
+    # --- officer work logs (badge stamped exactly as the trigger would)
+    wl = 0
+    for n, logs in WORKLOGS.items():
+        for days, badge, typ, hours, notes, tag in logs:
+            cur.execute("""INSERT INTO officer_work_logs (case_id, user_id, badge_number, entry_type, hours, notes, equipment_id, created_at)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+                        (case_id[n], uid[badge], badge, typ, hours, notes, tag and eq[tag], ago(days, hours=2)))
+            wl += 1
+
+    # --- peer reviews: finished cases approved; CYB-0007 pending both stages
+    for n in (1, 2, 3, 4):
+        closed = case_meta[n]["closed"]
+        for stage, rev, d in (("technical", "REV-401", 3), ("administrative", "MGR-001", 1)):
+            cur.execute("""INSERT INTO peer_reviews (case_id, stage, reviewer_id, decision, comments, assigned_by, assigned_at, decided_at)
+                           VALUES (%s,%s,%s,'approved',%s,%s,%s,%s)""",
+                        (case_id[n], stage, uid[rev], "Methodology and findings verified." if stage == "technical"
+                         else "Report format, case file and CoC complete.", mgr, ago(closed + d + 2), ago(closed + d)))
+    for stage, rev in (("technical", "REV-401"), ("administrative", "MGR-001")):
+        cur.execute("INSERT INTO peer_reviews (case_id, stage, reviewer_id, assigned_by, assigned_at) VALUES (%s,%s,%s,%s,%s)",
+                    (case_id[7], stage, uid[rev], uid["DES-301"], ago(2)))
+
+    # --- nonconforming work: 1 OPEN (broken seal on CYB-0009), 1 historic resolved
+    cur.execute("""INSERT INTO nonconforming_work (case_id, exhibit_id, title, description, clause, severity, raised_by, raised_at)
+                   VALUES (%s,%s,%s,%s,'7.10','Major',%s,%s)""",
+                (case_id[9], exhibit_ids[f"{case_meta[9]['number']}-E01"], "Broken tamper seal at check-in",
+                 "Seal TS-20091 on the web-server SSD was found broken when received at intake. Integrity of the exhibit "
+                 "prior to lab receipt cannot be confirmed; investigation and customer notification required.", cus, ago(9.9)))
+    cur.execute("""INSERT INTO nonconforming_work (case_id, title, description, clause, severity, status, raised_by, raised_at,
+                                                   resolution, resolved_by, resolved_at)
+                   VALUES (%s,%s,%s,'7.10','Minor','resolved',%s,%s,%s,%s,%s)""",
+                (case_id[3], "Acquisition hash not recorded in notes",
+                 "Initial exam note omitted the verification hash.", uid["REV-401"], ago(35),
+                 "Hash added from imaging log; examiner retrained on note template.", mgr, ago(33)))
+
+    # --- seed sample forensic files into the configured store
+    files = 0
+    try:
+        sys.path.insert(0, str(Path(__file__).parent))
+        from app.storage import store_upload
+        if settings.STORAGE_BACKEND == "minio":
+            from app import storage
+            for i in range(15):  # MinIO may still be starting on first `docker compose up`
+                try:
+                    storage._client()
+                    break
+                except Exception:  # noqa: BLE001
+                    storage._minio = None
+                    print(f"[seed] waiting for MinIO ({i + 1}/15)")
+                    time.sleep(2)
+        samples = [(1, "mailbox_rules_export.txt", b"Rule: forward *invoice* -> accounts@p0rtlogistics-pay.example\n" * 20),
+                   (3, "ransom_note_sample.txt", b"YOUR FILES ARE ENCRYPTED (synthetic test artefact)\n" * 10),
+                   (5, "sms_templates.txt", b"Dear customer, your SIM upgrade is ready. Reply with PIN (synthetic)\n" * 8)]
+        for n, name, data in samples:
+            st = store_upload(_Upload(name, data, "text/plain"), f"cases/{case_id[n]}")
+            uploader = uid[case_meta[n]["lead"]]
+            cur.execute("""INSERT INTO evidence_files (case_id, filename, size_bytes, sha256, md5, storage_backend, storage_uri, notes,
+                                                       uploaded_by, uploaded_at)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                        (case_id[n], st["filename"], st["size_bytes"], st["sha256"], st["md5"], st["storage_backend"],
+                         st["storage_uri"], "Seeded synthetic artefact", uploader, ago(case_meta[n]["created"] - 3)))
+            files += 1
+    except Exception as exc:  # noqa: BLE001
+        print(f"[seed] WARNING: could not seed sample files into {settings.STORAGE_BACKEND}: {exc}")
+
+    cur.execute("ALTER TABLE officer_work_logs ENABLE TRIGGER owl_gate")
+    cur.execute("ALTER TABLE case_assignments ENABLE TRIGGER ca_competence")
+    cur.execute("INSERT INTO audit_log (action, detail) VALUES ('system.seed', %s)",
+                (Jsonb({"cases": len(CASES), "exhibits": ex_count, "work_logs": wl, "files": files}),))
+    conn.commit()
+    print(f"[seed] OK — 7 users, {len(CASES)} cases, {ex_count} exhibits, {wl} work logs, {len(EQUIPMENT)} equipment, "
+          f"1 open NCW, {files} sample files.")
+
+
+def main() -> None:
+    conn = connect()
+    if "--if-empty" in sys.argv:
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('cims.users') IS NOT NULL AS present")
+            if cur.fetchone()["present"]:
+                cur.execute("SELECT count(*) AS n FROM cims.users")
+                if cur.fetchone()["n"] > 0:
+                    print("[seed] database already seeded — skipping (run `python seed_local.py` to reset)")
+                    return
+        conn.rollback()
+    seed(conn)
+    conn.close()
+
+
+if __name__ == "__main__":
+    main()

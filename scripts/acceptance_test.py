@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Automated run of the PRD Section 7 local acceptance suite (TC-01 … TC-10).
+
+    python3 scripts/acceptance_test.py              # resets + reseeds first, then runs all tests
+    python3 scripts/acceptance_test.py --no-reset   # run against current data
+
+Needs only the Python standard library and a running stack with TEST_MODE=true.
+"""
+import json
+import sys
+import urllib.error
+import urllib.request
+
+API = "http://localhost:8000"
+PINS = {"MGR-001": "1001", "CUS-101": "1101", "DFR-201": "2201", "DES-301": "3301", "DES-302": "3302"}
+results: list[tuple[str, bool, str]] = []
+
+
+def call(method, path, token=None, body=None, raw=False):
+    req = urllib.request.Request(API + path, method=method)
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, data, timeout=120) as r:
+            payload = r.read()
+            return r.status, (payload if raw else json.loads(payload or b"null")), dict(r.headers)
+    except urllib.error.HTTPError as e:
+        payload = e.read()
+        try:
+            return e.code, json.loads(payload), dict(e.headers)
+        except Exception:  # noqa: BLE001
+            return e.code, payload.decode(errors="replace"), dict(e.headers)
+
+
+def login(email):
+    s, d, _ = call("POST", "/api/test/switch", body={"email": email})
+    assert s == 200, f"role switch failed for {email}: {s} {d}"
+    return d["token"], d["user"]
+
+
+def check(tc, ok, detail):
+    results.append((tc, bool(ok), detail))
+    print(f"  [{'PASS' if ok else 'FAIL'}] {tc}: {detail}")
+
+
+def code(d):
+    return d.get("detail", {}).get("code") if isinstance(d, dict) and isinstance(d.get("detail"), dict) else None
+
+
+def main():
+    s, cfg, _ = call("GET", "/api/config")
+    if s != 200 or not cfg.get("test_mode"):
+        sys.exit("API not reachable on :8000 or TEST_MODE is off")
+    mgr, _ = login("manager@cyberlab.local")
+    if "--no-reset" not in sys.argv:
+        print("Resetting & reseeding local database …")
+        s, d, _ = call("POST", "/api/test/reset", mgr)
+        assert s == 200, d
+        mgr, _ = login("manager@cyberlab.local")
+
+    cus, _ = login("custodian@cyberlab.local")
+    ama, ama_u = login("des.ama@cyberlab.local")
+    kwame, kwame_u = login("des.kwame@cyberlab.local")
+    _, cases, _ = call("GET", "/api/cases", mgr)
+    by_num = {c["case_number"][-4:]: c for c in cases}
+    _, users, _ = call("GET", "/api/users", mgr)
+    uid = {u["badge_number"]: u["id"] for u in users}
+
+    print("\nTC-01 Manager status & roster visibility")
+    s, cc, _ = call("GET", "/api/command/summary", mgr)
+    k = cc["kpis"]
+    check("TC-01", s == 200 and (k["Finished"], k["Ongoing"], k["Pending"]) == (4, 5, 3),
+          f"Finished/Ongoing/Pending = {k['Finished']}/{k['Ongoing']}/{k['Pending']} (expect 4/5/3)")
+    badges = {o["badge_number"]: o for o in cc["roster"]}
+    check("TC-01", {"DFR-201", "DES-301", "DES-302"} <= set(badges) and all(o["latest_log"] for o in badges.values()),
+          f"roster lists {sorted(badges)} each with latest work-log timestamp")
+    check("TC-01", len(cc["stale_cases"]) >= 2, f"{len(cc['stale_cases'])} stale ongoing cases flagged (>5 days)")
+
+    print("\nTC-02 RBAC least-privilege isolation (custodian)")
+    _, me, _ = call("GET", "/api/auth/me", cus)
+    mods = {m["key"] for m in me["modules"]}
+    check("TC-02", not mods & {"forensics", "quality", "audit", "command"}, f"custodian navigation = {sorted(mods)}")
+    for path in ("/api/forensics/files", "/api/forensics/notes", f"/api/cases/{by_num['0005']['id']}/worklogs", "/api/audit/log"):
+        s, d, _ = call("GET", path, cus)
+        check("TC-02", s == 403, f"GET {path} → HTTP {s}")
+
+    print("\nTC-03 Officer work logging (des.ama)")
+    _, mine, _ = call("GET", "/api/cases?mine=true", ama)
+    target = next(c for c in mine if c["case_number"].endswith("0005"))
+    s, log, _ = call("POST", f"/api/cases/{target['id']}/worklogs", ama,
+                     {"entry_type": "work_update", "hours": 2.5, "notes": "TC-03 acceptance: parsed Infinix SMS database."})
+    check("TC-03", s == 201 and log["badge_number"] == "DES-301", f"HTTP {s}, stamped badge {log.get('badge_number')} at {log.get('created_at')}")
+    _, cc2, _ = call("GET", "/api/command/summary", mgr)
+    check("TC-03", cc2["recent_logs"][0]["id"] == log.get("id"),
+          "entry appears immediately at the top of the Command Centre feed")
+
+    print("\nTC-04 Case reassignment audit (DES-301 → DFR-201)")
+    reason = "TC-04 acceptance: DES-301 reallocated to urgent case"
+    s, d, _ = call("POST", f"/api/cases/{target['id']}/reassign", mgr, {"new_user_id": uid["DFR-201"], "reason": reason})
+    _, c, _ = call("GET", f"/api/cases/{target['id']}", mgr)
+    old = [a for a in c["assignments"] if a["badge_number"] == "DES-301" and a["assignment"] == "lead"]
+    new = [a for a in c["assignments"] if a["badge_number"] == "DFR-201" and a["assignment"] == "lead" and not a["ended_at"]]
+    check("TC-04", s == 200 and c["lead_badge"] == "DFR-201", f"lead is now {c['lead_badge']}")
+    check("TC-04", bool(old and old[0]["ended_at"] and reason in old[0]["end_reason"] and new and new[0]["reason"] == reason),
+          f"case_assignments keeps old row (ended, reason) + new row — {len(c['assignments'])} history rows")
+
+    print("\nTC-05 Dual-party CoC handoff & hash chain")
+    _, exs, _ = call("GET", "/api/exhibits", cus)
+    ex = next(e for e in exs if e["status"] == "in_vault" and e["exhibit_number"].endswith("0007-E01"))
+    _, before, _ = call("GET", f"/api/exhibits/{ex['id']}/custody", cus)
+    s, d, _ = call("POST", f"/api/exhibits/{ex['id']}/custody", cus,
+                   {"action": "transfer", "to_user_id": uid["DES-301"], "releasing_pin": "0000", "receiving_pin": "3301", "scanned_code": ex["exhibit_number"]})
+    check("TC-05", s == 422 and code(d) == "PIN_FAILED", f"wrong releasing PIN rejected (HTTP {s} {code(d)})")
+    s, row, _ = call("POST", f"/api/exhibits/{ex['id']}/custody", cus,
+                     {"action": "transfer", "to_user_id": uid["DES-301"], "releasing_pin": "1101", "receiving_pin": "3301",
+                      "scanned_code": ex["exhibit_number"], "notes": "TC-05 acceptance handoff"})
+    check("TC-05", s == 201 and row["prev_row_hash"] == before["events"][-1]["row_hash"],
+          f"new row #{row.get('id')} prev_row_hash == prior row_hash {before['events'][-1]['row_hash'][:16]}…")
+    _, after, _ = call("GET", f"/api/exhibits/{ex['id']}/custody", cus)
+    check("TC-05", after["verified"] and len(after["events"]) == len(before["events"]) + 1, "chain shows 'Hash Chain Verified'")
+
+    print("\nTC-06 Tamper detection & immutability")
+    s, d, _ = call("POST", "/api/test/immutability-probe", mgr)
+    for r in d["results"]:
+        check("TC-06", r["rejected"], f"{r['operation']} as {r['db_user']} rejected — {r.get('sqlstate')} {(r.get('error') or '')[:90]}")
+
+    print("\nTC-07 ISO 17025 Clause 6.2 block (des.kwame, expired mobile cert)")
+    s, d, _ = call("POST", f"/api/cases/{target['id']}/assign", mgr,
+                   {"user_id": uid["DES-302"], "assignment": "support", "reason": "TC-07 attempt"})
+    check("TC-07", s == 409 and code(d) == "ISO17025_6_2", f"assign to mobile case → HTTP {s} {code(d)}: {d.get('detail', {}).get('message', '')[:80]}")
+    c8 = by_num["0008"]
+    s, d, _ = call("POST", f"/api/cases/{c8['id']}/worklogs", kwame, {"entry_type": "exam_note", "hours": 1, "notes": "TC-07 exam note"})
+    check("TC-07", s == 409 and code(d) == "ISO17025_6_2", f"exam note on {c8['case_number']} → HTTP {s} {code(d)}")
+    s, d, _ = call("POST", f"/api/cases/{c8['id']}/submit-review", kwame,
+                   {"technical_reviewer_id": uid["REV-401"], "administrative_reviewer_id": uid["MGR-001"]})
+    check("TC-07", s == 409 and code(d) == "ISO17025_6_2", f"report submission → HTTP {s} {code(d)}")
+
+    print("\nTC-08 ISO 17025 Clause 6.4/6.5 block (WB-004)")
+    _, eq, _ = call("GET", "/api/quality/equipment", ama)
+    tag = {q["asset_tag"]: q["id"] for q in eq}
+    c6 = by_num["0006"]
+    s, d, _ = call("POST", f"/api/cases/{c6['id']}/worklogs", ama, {"entry_type": "acquisition", "hours": 1.5, "notes": "TC-08 imaging", "equipment_id": tag["WB-004"]})
+    check("TC-08", s == 409 and code(d) == "ISO17025_6_4", f"acquisition with WB-004 → HTTP {s} {code(d)}")
+    s, d, _ = call("POST", f"/api/cases/{c6['id']}/worklogs", ama, {"entry_type": "acquisition", "hours": 1.5, "notes": "TC-08 imaging", "equipment_id": tag["WB-001"]})
+    check("TC-08", s == 201, f"same acquisition with calibrated WB-001 → HTTP {s}")
+
+    print("\nTC-09 Peer review impartiality & NCW closure block")
+    c7 = by_num["0007"]
+    s, d, _ = call("POST", f"/api/cases/{c7['id']}/reviewers", mgr, {"stage": "technical", "reviewer_id": uid["DES-301"]})
+    check("TC-09", s == 409 and code(d) == "ISO17025_IMPARTIALITY", f"des.ama as technical reviewer of own exam → HTTP {s} {code(d)}")
+    c9 = by_num["0009"]
+    s, d, _ = call("POST", f"/api/cases/{c9['id']}/status", mgr, {"status": "Released"})
+    check("TC-09", s == 409 and code(d) == "ISO17025_7_10", f"close {c9['case_number']} with open NCW → HTTP {s} {code(d)}")
+    _, ncw, _ = call("GET", "/api/quality/ncw", mgr)
+    open_ncw = next(n for n in ncw if n["status"] == "open" and n["case_id"] == c9["id"])
+    call("POST", f"/api/quality/ncw/{open_ncw['id']}/resolve", mgr, {"resolution": "TC-09: seal break documented, customer notified, exhibit re-hashed."})
+    s, d, _ = call("POST", f"/api/cases/{c9['id']}/status", mgr, {"status": "Released"})
+    check("TC-09", s == 200, f"after Lab Manager resolves NCW, closure allowed → HTTP {s}")
+
+    print("\nTC-10 Court-ready PDF export")
+    e1 = next(e for e in exs if e["exhibit_number"].endswith("0001-E01"))
+    s, pdf, hdr = call("GET", f"/api/exhibits/{e1['id']}/custody.pdf", mgr, raw=True)
+    _, tl, _ = call("GET", f"/api/exhibits/{e1['id']}/custody", mgr)
+    check("TC-10", s == 200 and pdf[:4] == b"%PDF" and len(tl["events"]) >= 3,
+          f"{hdr.get('content-disposition') or hdr.get('Content-Disposition')} · {len(pdf):,} bytes · {len(tl['events'])} custody events")
+
+    passed = sum(ok for _, ok, _ in results)
+    tcs = sorted({tc for tc, _, _ in results})
+    failed_tcs = sorted({tc for tc, ok, _ in results if not ok})
+    print(f"\n{passed}/{len(results)} checks passed · test cases passed: {len(tcs) - len(failed_tcs)}/{len(tcs)}"
+          + (f" · FAILED: {', '.join(failed_tcs)}" if failed_tcs else ""))
+    print("Note: this run changed data (reassignments, handoffs, NCW resolved). Run scripts/reset.sh to restore the seed.")
+    sys.exit(1 if failed_tcs else 0)
+
+
+if __name__ == "__main__":
+    main()
