@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
-import { ShieldCheck } from 'lucide-react'
 import { api } from '../lib/api'
 import { useAuth } from '../App'
 import { Button, ErrorBanner, Field } from '../components/ui'
+import { Emblem, useBrand } from '../components/Brand'
 
 export default function Login() {
   const { login, config } = useAuth()
+  const brand = useBrand()
   const [email, setEmail] = useState('manager@cyberlab.local')
   const [password, setPassword] = useState('')
   const [err, setErr] = useState(null)
@@ -19,18 +20,20 @@ export default function Login() {
   }
 
   return (
-    <div className="grid min-h-[calc(100vh-32px)] place-items-center bg-ink-900 p-4">
+    <div className="grid min-h-[calc(100vh-32px)] place-items-center bg-navy-950 p-4">
       <div className="w-full max-w-4xl overflow-hidden rounded-2xl bg-white shadow-2xl md:grid md:grid-cols-2">
-        <div className="bg-gradient-to-br from-sky-700 to-ink-900 p-8 text-white">
-          <ShieldCheck className="h-10 w-10 text-sky-300" />
-          <h1 className="mt-4 text-2xl font-semibold">CyberLab CIMS</h1>
-          <p className="mt-1 text-sm text-sky-100">Cybercrime Investigation &amp; Evidence Management — Local PC Testing Edition</p>
-          <ul className="mt-6 space-y-2 text-sm text-sky-100">
+        <div className="border-b-4 border-gold-400 bg-gradient-to-br from-navy-800 to-navy-950 p-8 text-white md:border-b-0 md:border-r-4">
+          <Emblem size={72} />
+          <h1 className="mt-4 text-2xl font-semibold">{brand.org}</h1>
+          <p className="text-base font-medium text-gold-300">Cybercrime Unit — Digital Forensics Lab</p>
+          <p className="mt-2 text-sm text-slate-300">Case Investigation &amp; Evidence Management System</p>
+          <ul className="mt-6 space-y-2 text-sm text-slate-200">
             <li>• Append-only Chain of Custody with SHA-256 hash chaining</li>
             <li>• ISO/IEC 17025 competence, calibration &amp; review gates</li>
             <li>• ISO/IEC 27037 handling workflows</li>
             <li>• Role-based least-privilege access</li>
           </ul>
+          <p className="mt-8 text-[11px] font-semibold uppercase tracking-wider text-rose-300">{brand.classification}</p>
         </div>
         <form onSubmit={submit} className="space-y-4 p-8">
           <h2 className="text-lg font-semibold">Sign in</h2>

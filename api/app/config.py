@@ -21,6 +21,12 @@ class Settings:
     MINIO_SECRET_KEY: str = os.getenv("MINIO_SECRET_KEY", "cimsminio-local")
     MINIO_BUCKET: str = os.getenv("MINIO_BUCKET", "evidence")
     MAX_UPLOAD_MB: int = int(os.getenv("MAX_UPLOAD_MB", "100"))
+    BRAND_ORG: str = os.getenv("BRAND_ORG", "Ghana Police Service")
+    BRAND_UNIT: str = os.getenv("BRAND_UNIT", "Cybercrime Unit — Digital Forensics Laboratory")
+    BRAND_SHORT: str = os.getenv("BRAND_SHORT", "GPS Cybercrime Lab")
+    BRAND_REF_PREFIX: str = os.getenv("BRAND_REF_PREFIX", "GPS-CCU")
+    BRAND_CLASSIFICATION: str = os.getenv("BRAND_CLASSIFICATION", "RESTRICTED — LAW ENFORCEMENT SENSITIVE")
+    BRAND_LOGO_PATH: str = os.getenv("BRAND_LOGO_PATH", "")
     CORS_ORIGINS: list[str] = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
 
 

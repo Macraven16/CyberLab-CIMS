@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, Clock, Lock, Plus, Send, ShieldAlert, Trash2, UserCog, UserPlus, UserMinus, History } from 'lucide-react'
+import { ArrowLeft, Clock, Lock, Plus, Send, ShieldAlert, Trash2, UserCog, UserPlus, UserMinus, History, FileText } from 'lucide-react'
 import { api } from '../lib/api'
 import { utc, ago, titleCase, ENTITY_TYPES } from '../lib/fmt'
 import { useAuth } from '../App'
@@ -154,6 +154,7 @@ export default function CaseDetail() {
       <PageHeader title={<span className="flex flex-wrap items-center gap-2"><span className="font-mono">{c.case_number}</span><StatusBadge status={c.status} />{c.open_ncw > 0 && <Badge tone="rose"><ShieldAlert className="h-3 w-3" />{c.open_ncw} open NCW</Badge>}</span>}
         subtitle={`${c.title} · ${c.discipline} forensics · ${c.priority} · ${c.requesting_agency}`}
         actions={<>
+          <Button variant="secondary" onClick={() => navigate(`/reports?case=${c.id}`)}><FileText className="h-4 w-4" />Generate report</Button>
           {user.perms.includes('review.submit') && c.status === 'In Examination' && (isAssigned || user.role === 'LAB_MANAGER') && <Button onClick={() => setModal('submit')}><Send className="h-4 w-4" />Submit for peer review</Button>}
           {user.perms.includes('review.assign') && <Button variant="secondary" onClick={() => setModal('reviewer')}>Assign reviewer</Button>}
         </>} />

@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from . import db
 from .config import settings
-from .routers import audit, auth, cases, evidence, forensics
+from .routers import audit, auth, cases, evidence, forensics, reports
 
 
 @asynccontextmanager
@@ -19,13 +19,28 @@ app = FastAPI(title="CyberLab CIMS API", version="1.0-local", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=settings.CORS_ORIGINS, allow_credentials=True,
                    allow_methods=["*"], allow_headers=["*"], expose_headers=["Content-Disposition", "X-SHA256"])
 
-for r in (auth.router, cases.router, evidence.router, forensics.router, audit.router):
+for r in (auth.router, cases.router, evidence.router, forensics.router, audit.router, reports.router):
     app.include_router(r)
 
 # Strict production safeguard: role switcher, tamper simulator and reset exist ONLY in TEST_MODE.
 if settings.TEST_MODE:
     app.include_router(auth.test_router)
     app.include_router(audit.test_router)
+
+
+@app.get("/api/branding")
+def branding_info():
+    from .branding import logo_path
+    return {"org": settings.BRAND_ORG, "unit": settings.BRAND_UNIT, "short": settings.BRAND_SHORT,
+            "classification": settings.BRAND_CLASSIFICATION, "has_logo": bool(logo_path())}
+
+
+@app.get("/api/branding/logo")
+def branding_logo():
+    from fastapi.responses import FileResponse, Response
+    from .branding import logo_path
+    p = logo_path()
+    return FileResponse(p) if p else Response(status_code=404)
 
 
 @app.get("/api/health")

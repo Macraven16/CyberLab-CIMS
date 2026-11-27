@@ -8,6 +8,8 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from . import branding
+
 NAVY = colors.HexColor("#0f172a")
 GREY = colors.HexColor("#e2e8f0")
 
@@ -19,8 +21,9 @@ def _fmt(ts) -> str:
 def coc_pdf(exhibit: dict, events: list[dict], verified: bool, generated_by: dict, test_mode: bool) -> bytes:
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=14 * mm, rightMargin=14 * mm,
-                            topMargin=14 * mm, bottomMargin=14 * mm,
-                            title=f"Chain of Custody {exhibit['exhibit_number']}", author="CyberLab CIMS")
+                            topMargin=30 * mm, bottomMargin=18 * mm,
+                            title=f"Chain of Custody {exhibit['exhibit_number']}", author=branding.settings.BRAND_SHORT)
+    ref = branding.reference("COC", generated_by["badge_number"])
     ss = getSampleStyleSheet()
     h1 = ParagraphStyle("h1", parent=ss["Title"], fontSize=16, textColor=NAVY, alignment=0, spaceAfter=2)
     small = ParagraphStyle("s", parent=ss["Normal"], fontSize=7.5, leading=9)
@@ -29,9 +32,9 @@ def coc_pdf(exhibit: dict, events: list[dict], verified: bool, generated_by: dic
     now = datetime.now(timezone.utc)
 
     story = [
-        Paragraph("CyberLab CIMS — Chain of Custody Record", h1),
+        Paragraph(f"Chain of Custody Record — {exhibit['exhibit_number']}", h1),
         Paragraph(f"Generated {_fmt(now)} by {generated_by['full_name']} ({generated_by['badge_number']})"
-                  + (" · <b>LOCAL TEST MODE — NOT FOR EVIDENTIARY USE</b>" if test_mode else ""), body),
+                  + f" · Reference {ref}", body),
         Spacer(1, 5 * mm),
     ]
 
@@ -94,5 +97,5 @@ def coc_pdf(exhibit: dict, events: list[dict], verified: bool, generated_by: dic
               Paragraph("Hash method: SHA-256 over the canonical row payload (id | exhibit | action | parties | location | notes | "
                         "PIN flags | recorder | UTC timestamp | previous row hash). Genesis rows link to 64 zeros. "
                         "Prepared in line with ISO/IEC 27037 handling guidance and ISO/IEC 17025 record-control requirements.", small)]
-    doc.build(story)
+    branding.build(doc, story, "Chain of Custody", ref)
     return buf.getvalue()

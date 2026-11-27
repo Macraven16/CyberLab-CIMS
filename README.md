@@ -41,6 +41,19 @@ All accounts use the password **`CyberLab!2026`** (set by `SEED_PASSWORD` in `.e
 | reviewer@cyberlab.local | Peer Reviewer | REV-401 | 4401 | Technical review. Cannot review own work |
 | auditor@cyberlab.local | System Auditor | AUD-501 | 5501 | Read-only audit trails, hash verification, analytics |
 
+## Reports (every officer)
+
+Every logged-in officer has a **Reports** module, and each case page has a **Generate report** button. All reports are branded PDFs with the Ghana Police Service Cybercrime Unit letterhead, a unique reference (`GPS-CCU-<type>-<UTC>-<badge>`), the classification marking, "Page X of Y" and signature blocks. Every report generated is written to the audit log.
+
+| Report | Who can generate it | Contents |
+|---|---|---|
+| Case report | Anyone who can see the case | Choose any of 8 sections: summary, officers and history, entities, exhibits, custody integrity, work log, evidence file hashes, peer review and NCW. Roles without access to findings (the custodian) get a *Case Status Report* with those sections removed. |
+| Officer activity report | Every officer, for themselves. The Lab Manager and Auditor can pick any officer. | Hours by case and by type, work-log entries, active assignments, custody events and certifications, for a chosen date range. |
+| Lab management summary | Lab Manager and Auditor | Caseload, officer workload, stale cases, calibration, certification expiry, open NCW, custody-chain integrity. |
+| Chain of custody record | Anyone with custody access | Court-ready per-exhibit SHA-256 chain, on the existing export. |
+
+To change the logo, drop the official crest at `api/brand/logo.png`. See `api/brand/README.md` for details.
+
 ## Acceptance suite (PRD §7)
 
 Run all 10 test cases automatically against the running stack. The script needs only the Python standard library.
