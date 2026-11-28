@@ -5,17 +5,20 @@ import { api } from '../lib/api'
 import { ago, utc, titleCase } from '../lib/fmt'
 import { Badge, Button, Card, ErrorBanner, Field, Modal, PageHeader, Spinner, StatusBadge, toast, useApi } from '../components/ui'
 
-function Kpi({ icon: Icon, label, value, tone, sub }) {
+function Kpi({ icon: Icon, label, value, tone, sub, to }) {
   const c = { emerald: 'text-emerald-600 bg-emerald-50', sky: 'text-sky-600 bg-sky-50', amber: 'text-amber-600 bg-amber-50', violet: 'text-violet-600 bg-violet-50', rose: 'text-rose-600 bg-rose-50', slate: 'text-slate-600 bg-slate-100' }[tone]
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+    <Link to={to} title={`Open ${label}`} className="group block rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition hover:-translate-y-0.5 hover:border-gold-400 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-gold-400">
       <div className="flex items-center justify-between">
         <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</span>
         <span className={`rounded-lg p-1.5 ${c}`}><Icon className="h-4 w-4" /></span>
       </div>
       <div className="mt-2 text-3xl font-semibold tabular-nums text-slate-900">{value ?? '—'}</div>
-      {sub && <div className="mt-0.5 text-xs text-slate-500">{sub}</div>}
-    </div>
+      <div className="mt-0.5 flex items-center justify-between text-xs text-slate-500">
+        <span>{sub}</span>
+        <span className="font-medium text-sky-700 opacity-0 transition group-hover:opacity-100">View →</span>
+      </div>
+    </Link>
   )
 }
 
@@ -80,12 +83,12 @@ export default function CommandCentre() {
         actions={<Button variant="secondary" onClick={reload}><RefreshCw className="h-4 w-4" />Refresh</Button>} />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
-        <Kpi icon={CheckCircle2} label="Finished" value={k.Finished} tone="emerald" sub="Completed / Released" />
-        <Kpi icon={Clock} label="Ongoing" value={k.Ongoing} tone="sky" sub="In Examination / Peer Review" />
-        <Kpi icon={Hourglass} label="Pending" value={k.Pending} tone="amber" sub="Intake / Queued / Reprocessing" />
-        <Kpi icon={ClipboardCheck} label="Pending reviews" value={k.PendingPeerReviews} tone="violet" sub="Technical + administrative" />
-        <Kpi icon={Wrench} label="Calibrations" value={k.ExpiringCalibrations} tone={k.ExpiredCalibrations ? 'rose' : 'amber'} sub={`${k.ExpiredCalibrations} expired · due ≤ 30 days`} />
-        <Kpi icon={Lock} label="Reprocessing queue" value={k.ReprocessingQueue} tone="slate" sub="Encrypted / locked devices" />
+        <Kpi to="/cases?group=Finished" icon={CheckCircle2} label="Finished" value={k.Finished} tone="emerald" sub="Completed / Released" />
+        <Kpi to="/cases?group=Ongoing" icon={Clock} label="Ongoing" value={k.Ongoing} tone="sky" sub="In Examination / Peer Review" />
+        <Kpi to="/cases?group=Pending" icon={Hourglass} label="Pending" value={k.Pending} tone="amber" sub="Intake / Queued / Reprocessing" />
+        <Kpi to="/quality?tab=review" icon={ClipboardCheck} label="Pending reviews" value={k.PendingPeerReviews} tone="violet" sub="Technical + administrative" />
+        <Kpi to="/quality?tab=equipment" icon={Wrench} label="Calibrations" value={k.ExpiringCalibrations} tone={k.ExpiredCalibrations ? 'rose' : 'amber'} sub={`${k.ExpiredCalibrations} expired · due ≤ 30 days`} />
+        <Kpi to="/forensics?tab=queue" icon={Lock} label="Reprocessing queue" value={k.ReprocessingQueue} tone="slate" sub="Encrypted / locked devices" />
       </div>
 
       {data.stale_cases.length > 0 && (

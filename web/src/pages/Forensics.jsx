@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Upload, Download, Lock, FileCheck2 } from 'lucide-react'
 import { api, qs } from '../lib/api'
 import { bytes, utc, titleCase } from '../lib/fmt'
@@ -79,7 +79,9 @@ function Reprocessing() {
 
 export default function Forensics() {
   const { user } = useAuth()
-  const [tab, setTab] = useState('files')
+  const [params, setParams] = useSearchParams()
+  const tab = ['files', 'notes', 'queue'].includes(params.get('tab')) ? params.get('tab') : 'files'
+  const setTab = (t) => setParams({ tab: t }, { replace: true })
   const files = useApi(() => api.get('/api/forensics/files'), [])
   const notes = useApi(() => api.get('/api/forensics/notes'), [])
   return (

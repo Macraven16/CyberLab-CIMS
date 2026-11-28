@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Lock, LockOpen, CheckCircle2, XCircle, Plus, Wrench, ShieldAlert } from 'lucide-react'
 import { api } from '../lib/api'
 import { utc, titleCase, DISCIPLINES } from '../lib/fmt'
@@ -229,7 +229,9 @@ function Ncw() {
 
 export default function Quality() {
   const { user } = useAuth()
-  const [tab, setTab] = useState(user.role === 'REVIEWER' ? 'review' : 'competence')
+  const [params, setParams] = useSearchParams()
+  const tab = ['competence', 'equipment', 'review', 'ncw'].includes(params.get('tab')) ? params.get('tab') : (user.role === 'REVIEWER' ? 'review' : 'competence')
+  const setTab = (t) => setParams({ tab: t }, { replace: true })
   return (
     <div>
       <PageHeader title="Quality Management — ISO/IEC 17025" subtitle="Competence, calibration, two-stage peer review and nonconforming work. Gates are enforced by database triggers." />

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Plus, Search, Trash2, AlertTriangle } from 'lucide-react'
 import { api, qs } from '../lib/api'
 import { ago, utc, DISCIPLINES, ENTITY_TYPES, titleCase, daysSince } from '../lib/fmt'
@@ -116,7 +116,9 @@ function NewCaseWizard({ open, onClose }) {
 export default function Cases({ mine = false }) {
   const { user } = useAuth()
   const [q, setQ] = useState('')
-  const [group, setGroup] = useState('')
+  const [params, setParams] = useSearchParams()
+  const group = ['Pending', 'Ongoing', 'Finished'].includes(params.get('group')) ? params.get('group') : ''
+  const setGroup = (g) => setParams(g ? { group: g } : {}, { replace: true })
   const [wizard, setWizard] = useState(false)
   const { data, error, loading } = useApi(() => api.get(`/api/cases${qs({ q, group, mine })}`), [q, group, mine])
 
