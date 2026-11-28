@@ -1,8 +1,8 @@
 import { createContext, useContext, useEffect, useState } from 'react'
-import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate } from 'react-router-dom'
-import { Gauge, FolderKanban, Archive, Link2, Microscope, BadgeCheck, ScrollText, LogOut, FlaskConical, ShieldOff, Briefcase, FileBarChart, Inbox } from 'lucide-react'
+import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { Gauge, FolderKanban, Archive, Link2, Microscope, BadgeCheck, ScrollText, LogOut, FlaskConical, ShieldOff, Briefcase, FileBarChart, Inbox, Scale } from 'lucide-react'
 import { api, getSession, setSession } from './lib/api'
-import { Toaster } from './components/ui'
+import { ErrorBoundary, Toaster } from './components/ui'
 import Login from './pages/Login'
 import CommandCentre from './pages/CommandCentre'
 import Cases from './pages/Cases'
@@ -13,13 +13,15 @@ import Forensics from './pages/Forensics'
 import Quality from './pages/Quality'
 import Audit from './pages/Audit'
 import Reports from './pages/Reports'
+import { CourtRegister, CourtWorkspace } from './pages/CourtReports'
+import Verify from './pages/Verify'
 import Requests, { RequestDetail } from './pages/Requests'
 import { BrandProvider, Emblem, useBrand } from './components/Brand'
 
 const AuthCtx = createContext(null)
 export const useAuth = () => useContext(AuthCtx)
 
-const ICONS = { command: Gauge, requests: Inbox, cases: FolderKanban, evidence: Archive, custody: Link2, forensics: Microscope, quality: BadgeCheck, audit: ScrollText }
+const ICONS = { command: Gauge, requests: Inbox, cases: FolderKanban, evidence: Archive, custody: Link2, forensics: Microscope, court: Scale, quality: BadgeCheck, audit: ScrollText }
 
 function RoleSwitcher() {
   const { config, user, login } = useAuth()
@@ -50,11 +52,15 @@ const navCls = ({ isActive }) => `flex shrink-0 items-center gap-2.5 rounded-md 
 function Shell({ children }) {
   const { user, logout } = useAuth()
   const brand = useBrand()
+  const { pathname } = useLocation()
+  useEffect(() => { document.getElementById('main-scroll')?.scrollTo(0, 0) }, [pathname])
+  // Desktop: the window itself never scrolls. The sidebar is a fixed full-height column and only
+  // <main> scrolls, so the logo, navigation and signed-in officer/Sign out stay in place.
   return (
-    <div className="flex min-h-screen flex-col">
+    <div className="flex min-h-screen flex-col md:h-screen md:overflow-hidden">
       <RoleSwitcher />
-      <div className="flex flex-1 flex-col md:flex-row">
-        <aside className="flex shrink-0 flex-col bg-ink-900 text-slate-300 md:w-60">
+      <div className="flex flex-1 flex-col md:min-h-0 md:flex-row">
+        <aside className="flex shrink-0 flex-col bg-ink-900 text-slate-300 md:w-60 md:overflow-y-auto">
           <div className="flex items-center gap-3 border-b border-navy-800 px-4 py-4">
             <Emblem size={42} />
             <div className="min-w-0">
@@ -86,7 +92,9 @@ function Shell({ children }) {
             <button onClick={logout} className="mt-3 flex items-center gap-1.5 text-xs text-slate-400 hover:text-white"><LogOut className="h-3.5 w-3.5" />Sign out</button>
           </div>
         </aside>
-        <main className="min-w-0 flex-1 p-4 md:p-6">{children}</main>
+        <main id="main-scroll" className="min-w-0 flex-1 p-4 md:overflow-y-auto md:p-6">
+          <ErrorBoundary resetKey={pathname}>{children}</ErrorBoundary>
+        </main>
       </div>
       <Toaster />
     </div>
@@ -138,13 +146,18 @@ export default function App() {
     <BrandProvider>
     <AuthCtx.Provider value={ctx}>
       <BrowserRouter>
-        {!session ? (
-          <><RoleSwitcher /><Login /></>
-        ) : (
-          <Shell>
-            <KeyedRoutes key={session.user.id} />
-          </Shell>
-        )}
+        <Routes>
+          {/* Public: courts, prosecutors and defence verify issued reports without an account */}
+          <Route path="/verify" element={<Verify />} />
+          <Route path="/verify/:number" element={<Verify />} />
+          <Route path="*" element={!session ? (
+            <><RoleSwitcher /><Login /></>
+          ) : (
+            <Shell>
+              <KeyedRoutes key={session.user.id} />
+            </Shell>
+          )} />
+        </Routes>
       </BrowserRouter>
     </AuthCtx.Provider>
     </BrandProvider>
@@ -168,6 +181,8 @@ function KeyedRoutes() {
       <Route path="/requests" element={<Guard module="requests"><Requests /></Guard>} />
       <Route path="/requests/:id" element={<Guard module="requests"><RequestDetail /></Guard>} />
       <Route path="/reports" element={<Reports />} />
+      <Route path="/court" element={<Guard module="court"><CourtRegister /></Guard>} />
+      <Route path="/court/:id" element={<Guard module="court"><CourtWorkspace /></Guard>} />
       <Route path="*" element={<Home />} />
     </Routes>
   )

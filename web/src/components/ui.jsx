@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react'
+import { Component, useEffect, useRef, useState, useCallback } from 'react'
 import { X, AlertTriangle, Loader2, ShieldAlert } from 'lucide-react'
 
 const TONES = {
@@ -127,14 +127,43 @@ export function Spinner() {
 
 /** Small data hook: const { data, error, loading, reload } = useApi(() => api.get(...), [deps]) */
 export function useApi(fn, deps = []) {
-  const [state, set] = useState({ data: null, error: null, loading: true })
+  // `key` ties the loaded data to the deps it was fetched for. When deps change (e.g. navigating
+  // from one exhibit or case to another), the old data is treated as stale on the very first render,
+  // so pages show a spinner instead of reading fields from a null/previous result.
+  const key = JSON.stringify(deps)
+  const [state, set] = useState({ data: null, error: null, loading: true, key: null })
+  const seq = useRef(0)
   const reload = useCallback(() => {
+    const mine = ++seq.current                      // ignore responses from superseded requests
     set((s) => ({ ...s, loading: true }))
-    return fn().then((data) => set({ data, error: null, loading: false }), (error) => set({ data: null, error, loading: false }))
+    return fn().then(
+      (data) => { if (mine === seq.current) set({ data, error: null, loading: false, key }) },
+      (error) => { if (mine === seq.current) set({ data: null, error, loading: false, key }) })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps)
   useEffect(() => { reload() }, [reload])
-  return { ...state, reload }
+  const stale = state.key !== key
+  return { data: stale ? null : state.data, error: stale ? null : state.error, loading: stale || state.loading, reload }
+}
+
+/** Keeps one broken page from blanking the whole app: shows a recoverable error card instead. */
+export class ErrorBoundary extends Component {
+  constructor(props) { super(props); this.state = { error: null } }
+  static getDerivedStateFromError(error) { return { error } }
+  componentDidCatch(error, info) { console.error('Page error', error, info?.componentStack) }
+  componentDidUpdate(prev) { if (prev.resetKey !== this.props.resetKey && this.state.error) this.setState({ error: null }) }
+  render() {
+    if (!this.state.error) return this.props.children
+    return (
+      <div className="mx-auto mt-16 max-w-lg rounded-xl border border-rose-200 bg-white p-6 text-center shadow-sm">
+        <AlertTriangle className="mx-auto h-8 w-8 text-rose-500" />
+        <h2 className="mt-2 font-semibold text-slate-900">This page hit an unexpected error</h2>
+        <p className="mt-1 text-sm text-slate-500">The rest of the system is unaffected. Your data is safe.</p>
+        <code className="mt-3 block break-all rounded bg-slate-50 p-2 text-left text-xs text-slate-500">{String(this.state.error?.message || this.state.error)}</code>
+        <button onClick={() => window.location.reload()} className="mt-4 rounded-md bg-navy-900 px-4 py-2 text-sm font-medium text-white">Reload page</button>
+      </div>
+    )
+  }
 }
 
 let toastFn = () => {}

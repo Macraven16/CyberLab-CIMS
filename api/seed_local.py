@@ -409,11 +409,86 @@ def seed(conn: psycopg.Connection) -> None:
 
     cur.execute("ALTER TABLE officer_work_logs ENABLE TRIGGER owl_gate")
     cur.execute("ALTER TABLE case_assignments ENABLE TRIGGER ca_competence")
+
+    court_n = seed_court_reports(cur, uid, case_id)
+
     cur.execute("INSERT INTO audit_log (action, detail) VALUES ('system.seed', %s)",
-                (Jsonb({"cases": len(CASES), "exhibits": ex_count, "work_logs": wl, "files": files}),))
+                (Jsonb({"cases": len(CASES), "exhibits": ex_count, "work_logs": wl, "files": files, "court_reports": court_n}),))
     conn.commit()
     print(f"[seed] OK — {len(USERS)} users, {len(CASES)} cases, {req_n} agency requests, {ex_count} exhibits, {wl} work logs, {len(EQUIPMENT)} equipment, "
-          f"1 open NCW, {files} sample files.")
+          f"1 open NCW, {files} sample files, {court_n} court reports.")
+
+
+COURT_0001 = {
+    "instructions": ("On 2026-09-26, Inspector R. Ansah of CID Financial Crimes requested the laboratory to examine a laptop and a USB "
+                     "flash drive seized from the offices of the port logistics supplier, to establish how fraudulent payment "
+                     "instructions were sent to Harbour Freight Ltd. Legal authority: Search warrant SW/ACC/2026/0811 issued by "
+                     "the Circuit Court, Accra, on 2026-09-25."),
+    "background": ("Harbour Freight Ltd reported that 14 invoices from a long-standing port logistics supplier had been paid into a "
+                   "new bank account over six weeks. The supplier denied sending the payment-change instructions. The supplier's "
+                   "office laptop (CYB-2026-0001-E01) and a USB flash drive (CYB-2026-0001-E02) were seized under warrant and "
+                   "submitted to the laboratory."),
+    "findings": ("1. Exhibit E01 contained a Microsoft Outlook profile for accounts@portlogistics.example. Two inbox rules created on "
+                 "2026-08-02 forwarded every message containing the word \"invoice\" to accounts@p0rtlogistics-pay.example and then "
+                 "deleted the original from the Sent Items folder.\n\n"
+                 "2. Browser history on E01 recorded a sign-in to the mail service from IP address 185.220.101.44 on 2026-08-02 at "
+                 "21:14 UTC, outside the employee's working hours; the same address appears in the mail-server audit export.\n\n"
+                 "3. Fourteen PDF invoice templates in a folder named \"upd_bank\" on E02 carry the supplier's letterhead with the "
+                 "bank details altered to an account that does not belong to the supplier. Their creation times precede each "
+                 "fraudulent payment request by between 2 and 26 hours.\n\n"
+                 "4. No malware was detected on E01. The inbox rules were created through the webmail interface, which is consistent "
+                 "with use of stolen credentials rather than compromise of the laptop itself."),
+    "opinion": ("In my opinion the findings strongly support the proposition that the supplier's mailbox was accessed by an unauthorised "
+                "party who created forwarding rules to intercept invoice correspondence, and that the altered invoice templates on E02 "
+                "were used to prepare the fraudulent payment instructions. The findings do not, on their own, identify the individual "
+                "who used the IP address 185.220.101.44, which is associated with an anonymising network."),
+    "limitations": ("Mail-server logs older than 90 days had been purged by the provider before the examination. Attribution of the "
+                    "IP address is outside the scope of this examination. Opinions are limited to the exhibits listed in this report."),
+}
+
+
+def seed_court_reports(cur, uid, case_id) -> int:
+    """One issued report (CYB-…-0001, full workflow through the DB gates) and one draft (CYB-…-0005)."""
+    from app import court
+    from app.routers.court import issue_report
+    users = {}
+    cur.execute("SELECT id, full_name, badge_number, role::text AS role FROM users")
+    for u in cur.fetchall():
+        users[u["badge_number"]] = u
+
+    def ev(rid, badge, action, comment, at, pin=True):
+        u = users[badge]
+        cur.execute("""INSERT INTO court_report_events (report_id, action, user_id, badge_number, role, pin_verified, comment, at)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""", (rid, action, u["id"], badge, u["role"], pin, comment, at))
+
+    # Issued report — Business email compromise case
+    facts = court.gather_facts(cur, case_id[1], uid["DES-301"])
+    content = {**court.default_content(facts), **COURT_0001}
+    cur.execute("""INSERT INTO court_reports (report_number, case_id, title, content, author_id, created_at)
+                   VALUES (next_court_report_number(), %s, %s, %s, %s, %s) RETURNING id""",
+                (case_id[1], "Expert forensic examination report — business email compromise", Jsonb(content), uid["DES-301"], ago(36)))
+    r1 = cur.fetchone()["id"]
+    ev(r1, "DES-301", "created", "", ago(36), pin=False)
+    ev(r1, "DES-301", "edited", "Sections: background, findings, limitations, opinion", ago(34), pin=False)
+    cur.execute("UPDATE court_reports SET reviewer_id = %s, status = 'in_review', submitted_at = %s WHERE id = %s",
+                (uid["REV-401"], ago(33), r1))
+    ev(r1, "DES-301", "submitted", "Examiner signed the report and declaration", ago(33))
+    cur.execute("UPDATE court_reports SET status = 'approved', reviewed_at = %s, review_comments = %s WHERE id = %s",
+                (ago(32), "Methods appropriate, findings reproduced from the forensic images, opinion supported.", r1))
+    ev(r1, "REV-401", "approved", "Methods appropriate, findings reproduced from the forensic images, opinion supported.", ago(32))
+    issue_report(cur, users["MGR-001"], r1)
+
+    # Draft report — SIM-swap case (in examination)
+    facts5 = court.gather_facts(cur, case_id[5], uid["DES-301"])
+    content5 = {**court.default_content(facts5),
+                "background": "Victims reported unauthorised SIM replacements followed by mobile-money withdrawals.",
+                "findings": "1. SMS templates impersonating the network operator were recovered from exhibit E01 (Tecno Camon 20).\n\n2. [Analysis of E02 in progress]"}
+    cur.execute("""INSERT INTO court_reports (report_number, case_id, title, content, author_id, created_at)
+                   VALUES (next_court_report_number(), %s, %s, %s, %s, %s) RETURNING id""",
+                (case_id[5], "Expert forensic examination report — SIM-swap syndicate", Jsonb(content5), uid["DES-301"], ago(1)))
+    r2 = cur.fetchone()["id"]
+    ev(r2, "DES-301", "created", "", ago(1), pin=False)
+    return 2
 
 
 def main() -> None:

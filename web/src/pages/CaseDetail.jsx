@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, Clock, Lock, Plus, Send, ShieldAlert, Trash2, UserCog, UserPlus, UserMinus, History, FileText } from 'lucide-react'
+import { ArrowLeft, Clock, Lock, Plus, Send, ShieldAlert, Trash2, UserCog, UserPlus, UserMinus, History, FileText, Scale } from 'lucide-react'
 import { api } from '../lib/api'
 import { utc, ago, titleCase, ENTITY_TYPES } from '../lib/fmt'
 import { useAuth } from '../App'
 import { Badge, Button, Card, Empty, ErrorBanner, Field, Modal, PageHeader, Spinner, StatusBadge, toast, useApi } from '../components/ui'
 import { ReassignModal } from './CommandCentre'
+import { openOrCreateCourtReport } from './CourtReports'
 
 const STATUSES = ['Intake', 'Queued', 'Pending Reprocessing', 'In Examination', 'Completed', 'Released']
 
@@ -155,6 +156,9 @@ export default function CaseDetail() {
         subtitle={`${c.title} · ${c.discipline} forensics · ${c.priority} · ${c.requesting_agency}`}
         actions={<>
           <Button variant="secondary" onClick={() => navigate(`/reports?case=${c.id}`)}><FileText className="h-4 w-4" />Generate report</Button>
+          {user.perms.includes('court.draft') && (isAssigned || user.role === 'LAB_MANAGER') && (
+            <Button variant="dark" onClick={() => openOrCreateCourtReport(c.id, navigate).catch((x) => setStatusErr(x))}><Scale className="h-4 w-4" />Court report</Button>
+          )}
           {user.perms.includes('review.submit') && c.status === 'In Examination' && (isAssigned || user.role === 'LAB_MANAGER') && <Button onClick={() => setModal('submit')}><Send className="h-4 w-4" />Submit for peer review</Button>}
           {user.perms.includes('review.assign') && <Button variant="secondary" onClick={() => setModal('reviewer')}>Assign reviewer</Button>}
         </>} />

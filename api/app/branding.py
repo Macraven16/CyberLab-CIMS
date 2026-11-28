@@ -109,6 +109,10 @@ def reference(kind: str, badge: str) -> str:
     return f"{settings.BRAND_REF_PREFIX}-{kind}-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{badge}"
 
 
-def build(doc, story, title: str, ref: str):
-    page = lambda c, d: draw_letterhead(c, d, title, ref)  # noqa: E731
+def build(doc, story, title: str, ref: str, extra=None):
+    """extra(canvas, doc) runs after the letterhead on every page (QR codes, watermarks…)."""
+    def page(c, d):
+        draw_letterhead(c, d, title, ref)
+        if extra:
+            extra(c, d)
     doc.build(story, onFirstPage=page, onLaterPages=page, canvasmaker=NumberedCanvas)

@@ -285,6 +285,62 @@ CREATE TABLE request_items (
 );
 
 -- =====================================================================
+-- Court-ready expert reports (controlled documents)
+-- Draft → in_review (examiner signs) → approved (independent technical
+-- reviewer signs) → issued (Lab Manager authorises; PDF frozen, SHA-256
+-- recorded). Issued reports are never edited: amendments create a new
+-- version that supersedes the old one, which stays on record.
+-- =====================================================================
+CREATE SEQUENCE court_report_seq START 1;
+
+-- 16. court_reports ------------------------------------------------------
+CREATE TABLE court_reports (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  report_number    text NOT NULL,                 -- GPS-CCU-CR-YYYY-NNNN, shared by all versions
+  version          int  NOT NULL DEFAULT 1 CHECK (version >= 1),
+  case_id          uuid NOT NULL REFERENCES cases(id),
+  status           text NOT NULL DEFAULT 'draft'
+                   CHECK (status IN ('draft','in_review','approved','issued','superseded','withdrawn')),
+  title            text NOT NULL,
+  content          jsonb NOT NULL DEFAULT '{}'::jsonb,   -- examiner-written sections
+  author_id        uuid NOT NULL REFERENCES users(id),
+  reviewer_id      uuid REFERENCES users(id),
+  submitted_at     timestamptz,
+  reviewed_at      timestamptz,
+  review_comments  text,
+  issued_by        uuid REFERENCES users(id),
+  issued_at        timestamptz,
+  snapshot         jsonb,                          -- frozen system facts at issue time
+  pdf_sha256       char(64),
+  pdf_size         bigint,
+  storage_uri      text,
+  supersedes_id    uuid REFERENCES court_reports(id),
+  amendment_reason text,
+  withdrawn_reason text,
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  updated_at       timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (report_number, version),
+  CHECK (status NOT IN ('issued','superseded') OR (pdf_sha256 IS NOT NULL AND storage_uri IS NOT NULL AND issued_at IS NOT NULL))
+);
+CREATE UNIQUE INDEX court_one_open_version ON court_reports(report_number)
+  WHERE status IN ('draft','in_review','approved');
+
+-- 17. court_report_events (APPEND-ONLY signature & workflow log) --------
+CREATE TABLE court_report_events (
+  id            bigserial PRIMARY KEY,
+  report_id     uuid NOT NULL REFERENCES court_reports(id),
+  action        text NOT NULL,      -- created, edited, submitted, approved, returned, issued, amended, superseded, withdrawn
+  user_id       uuid REFERENCES users(id),
+  badge_number  text,
+  role          text,
+  pin_verified  boolean NOT NULL DEFAULT false,
+  comment       text NOT NULL DEFAULT '',
+  pdf_sha256    char(64),
+  at            timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX cre_report_idx ON court_report_events(report_id, id);
+
+-- =====================================================================
 -- Functions & triggers
 -- =====================================================================
 
@@ -499,6 +555,101 @@ CREATE TRIGGER sr_gate BEFORE UPDATE ON service_requests FOR EACH ROW EXECUTE FU
 CREATE TRIGGER sr_no_delete BEFORE DELETE ON service_requests FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
 CREATE TRIGGER ri_no_delete BEFORE DELETE ON request_items    FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
 
+-- Court reports: append-only event log ---------------------------------
+CREATE TRIGGER cre_no_update   BEFORE UPDATE OR DELETE ON court_report_events FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
+CREATE TRIGGER cre_no_truncate BEFORE TRUNCATE         ON court_report_events FOR EACH STATEMENT EXECUTE FUNCTION forbid_mutation();
+
+-- Court reports: lifecycle + ISO gates -----------------------------------
+CREATE FUNCTION gate_court_report() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE c record; u record; n int; bad_chains int;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'APPEND_ONLY: court reports are never deleted (withdraw or supersede instead)'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'draft' THEN
+      RAISE EXCEPTION 'COURT_WORKFLOW: a court report must start as a draft' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  -- Issued / superseded / withdrawn documents are frozen
+  IF OLD.status IN ('issued','superseded','withdrawn') THEN
+    IF NEW.content IS DISTINCT FROM OLD.content OR NEW.snapshot IS DISTINCT FROM OLD.snapshot
+       OR NEW.pdf_sha256 IS DISTINCT FROM OLD.pdf_sha256 OR NEW.storage_uri IS DISTINCT FROM OLD.storage_uri
+       OR NEW.issued_at IS DISTINCT FROM OLD.issued_at OR NEW.issued_by IS DISTINCT FROM OLD.issued_by
+       OR NEW.author_id IS DISTINCT FROM OLD.author_id OR NEW.reviewer_id IS DISTINCT FROM OLD.reviewer_id
+       OR NEW.title IS DISTINCT FROM OLD.title OR NEW.case_id IS DISTINCT FROM OLD.case_id THEN
+      RAISE EXCEPTION 'APPEND_ONLY: % court report % v% is frozen — issue an amended version instead', OLD.status, OLD.report_number, OLD.version
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF NOT (OLD.status = 'issued' AND NEW.status IN ('issued','superseded','withdrawn')) AND NEW.status <> OLD.status THEN
+      RAISE EXCEPTION 'COURT_WORKFLOW: % report cannot move to %', OLD.status, NEW.status USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  -- Content may only change while drafting
+  IF NEW.content IS DISTINCT FROM OLD.content AND OLD.status <> 'draft' THEN
+    RAISE EXCEPTION 'COURT_WORKFLOW: report content is locked once submitted for review' USING ERRCODE = 'check_violation';
+  END IF;
+
+  NEW.updated_at := now();
+  IF NEW.status = OLD.status THEN RETURN NEW; END IF;
+
+  SELECT * INTO c FROM cims.cases WHERE id = NEW.case_id;
+
+  -- Allowed transitions
+  IF NOT ((OLD.status = 'draft' AND NEW.status IN ('in_review','withdrawn'))
+       OR (OLD.status = 'in_review' AND NEW.status IN ('approved','draft'))
+       OR (OLD.status = 'approved' AND NEW.status IN ('issued','draft'))) THEN
+    RAISE EXCEPTION 'COURT_WORKFLOW: % → % is not a permitted transition', OLD.status, NEW.status USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF NEW.status = 'in_review' THEN
+    SELECT role, full_name INTO u FROM cims.users WHERE id = NEW.author_id;
+    IF u.role = 'DES' AND NOT cims.has_valid_cert(NEW.author_id, c.discipline) THEN
+      RAISE EXCEPTION 'ISO17025_6_2: % has no valid % forensics certification — cannot sign a court report (Clause 6.2)', u.full_name, c.discipline
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.reviewer_id IS NULL OR NEW.reviewer_id = NEW.author_id THEN
+      RAISE EXCEPTION 'ISO17025_IMPARTIALITY: an independent technical reviewer (not the author) is required' USING ERRCODE = 'check_violation';
+    END IF;
+    IF EXISTS (SELECT 1 FROM cims.case_assignments WHERE case_id = NEW.case_id AND user_id = NEW.reviewer_id)
+       OR EXISTS (SELECT 1 FROM cims.officer_work_logs WHERE case_id = NEW.case_id AND user_id = NEW.reviewer_id) THEN
+      SELECT full_name INTO u FROM cims.users WHERE id = NEW.reviewer_id;
+      RAISE EXCEPTION 'ISO17025_IMPARTIALITY: % worked on this case and cannot technically review its court report', u.full_name
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  IF NEW.status IN ('approved','issued') THEN
+    SELECT count(*) INTO n FROM cims.nonconforming_work WHERE case_id = NEW.case_id AND status = 'open';
+    IF n > 0 THEN
+      RAISE EXCEPTION 'ISO17025_7_10: case % has % open nonconforming work record(s) — the report cannot be approved or issued', c.case_number, n
+        USING ERRCODE = 'check_violation';
+    END IF;
+    SELECT count(DISTINCT v.exhibit_id) INTO bad_chains FROM cims.coc_verification v
+      JOIN cims.exhibits e ON e.id = v.exhibit_id WHERE e.case_id = NEW.case_id AND NOT (v.link_ok AND v.hash_ok);
+    IF bad_chains > 0 THEN
+      RAISE EXCEPTION 'CUSTODY_INTEGRITY: % exhibit custody chain(s) on % fail SHA-256 verification — report cannot be issued', bad_chains, c.case_number
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  IF NEW.status = 'issued' AND (NEW.pdf_sha256 IS NULL OR NEW.storage_uri IS NULL OR NEW.snapshot IS NULL) THEN
+    RAISE EXCEPTION 'COURT_WORKFLOW: issuing requires the frozen PDF, its SHA-256 and the evidence snapshot' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER court_gate BEFORE INSERT OR UPDATE OR DELETE ON court_reports FOR EACH ROW EXECUTE FUNCTION gate_court_report();
+
+CREATE FUNCTION next_court_report_number() RETURNS text LANGUAGE sql AS $$
+  SELECT 'GPS-CCU-CR-' || to_char(now() AT TIME ZONE 'UTC', 'YYYY') || '-' || lpad(nextval('cims.court_report_seq')::text, 4, '0');
+$$;
+
 -- Pin search_path on every function so gates resolve identically for any caller
 DO $$
 DECLARE f record;
@@ -516,11 +667,12 @@ GRANT USAGE ON SCHEMA cims TO cims_app;
 GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA cims TO cims_app;
 GRANT SELECT ON coc_verification TO cims_app;
 GRANT UPDATE ON cases, case_assignments, exhibits, lab_equipment, certifications,
-                peer_reviews, nonconforming_work, users, service_requests, request_items TO cims_app;
+                peer_reviews, nonconforming_work, users, service_requests, request_items, court_reports TO cims_app;
 GRANT DELETE ON case_entities TO cims_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA cims TO cims_app;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA cims TO cims_app;
 
 -- Explicitly revoke mutation of the evidentiary record (TC-06)
-REVOKE UPDATE, DELETE, TRUNCATE ON chain_of_custody, officer_work_logs, audit_log, evidence_files FROM cims_app;
-REVOKE UPDATE, DELETE, TRUNCATE ON chain_of_custody, officer_work_logs, audit_log, evidence_files FROM PUBLIC;
+REVOKE UPDATE, DELETE, TRUNCATE ON chain_of_custody, officer_work_logs, audit_log, evidence_files, court_report_events FROM cims_app;
+REVOKE DELETE, TRUNCATE ON court_reports FROM cims_app;
+REVOKE UPDATE, DELETE, TRUNCATE ON chain_of_custody, officer_work_logs, audit_log, evidence_files, court_report_events FROM PUBLIC;

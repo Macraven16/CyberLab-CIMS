@@ -29,7 +29,7 @@ def close_pool() -> None:
         pool.close()
 
 
-_CODE_RE = re.compile(r"^(ISO17025_[0-9A-Z_]+|APPEND_ONLY|CASE_LOCKED|REVIEW_INCOMPLETE|RBAC|REQUEST_CLOSED|REQUEST_STATE):\s*(.*)$", re.S)
+_CODE_RE = re.compile(r"^(ISO17025_[0-9A-Z_]+|APPEND_ONLY|CASE_LOCKED|REVIEW_INCOMPLETE|RBAC|COURT_WORKFLOW|CUSTODY_INTEGRITY|REQUEST_CLOSED|REQUEST_STATE):\s*(.*)$", re.S)
 
 
 def _gate_error(exc: Exception) -> HTTPException:

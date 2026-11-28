@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Automated run of the PRD Section 7 local acceptance suite (TC-01 … TC-10)
-plus TC-11, the agency request portal (requester → Lab Manager → case → intake).
+plus TC-11, the agency request portal (requester → Lab Manager → case → intake),
+and TC-12, court-ready expert reports (draft → review → issue → public verification → amendment).
 
     python3 scripts/acceptance_test.py              # resets + reseeds first, then runs all tests
     python3 scripts/acceptance_test.py --no-reset   # run against current data
@@ -15,7 +16,7 @@ import urllib.error
 import urllib.request
 
 API = os.getenv("CIMS_API", "http://localhost:8000")
-PINS = {"MGR-001": "1001", "CUS-101": "1101", "DFR-201": "2201", "DES-301": "3301", "DES-302": "3302", "REQ-601": "6601"}
+PINS = {"MGR-001": "1001", "CUS-101": "1101", "DFR-201": "2201", "DES-301": "3301", "DES-302": "3302", "REV-401": "4401", "REQ-601": "6601"}
 results: list[tuple[str, bool, str]] = []
 
 
@@ -52,6 +53,20 @@ def check(tc, ok, detail):
 
 def code(d):
     return d.get("detail", {}).get("code") if isinstance(d, dict) and isinstance(d.get("detail"), dict) else None
+
+
+def upload(path, filename, data: bytes):
+    """multipart/form-data POST with a single 'file' field (stdlib only, no auth — public endpoint)."""
+    boundary = "----cims" + str(len(data))
+    body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n"
+            f"Content-Type: application/pdf\r\n\r\n").encode() + data + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(API + path, data=body, method="POST",
+                                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"null")
 
 
 def main():
@@ -221,6 +236,68 @@ def main():
           f"custodian receives item 1 as {ex.get('exhibit_number')}; requester tracker: {prog}, case group {rq.get('status_group')}")
     blocked = [call("GET", p, req)[0] for p in (f"/api/cases/{conv['case_id']}", f"/api/cases/{conv['case_id']}/worklogs", f"/api/exhibits/{ex['id']}/custody")]
     check("TC-11", all(st == 403 for st in blocked), f"requester cannot open the case, work logs or custody (HTTP {blocked})")
+
+    print("\nTC-12 Court-ready expert reports (controlled document + public verification)")
+    rev, _ = login("reviewer@cyberlab.local")
+    _, reports, _ = call("GET", "/api/court-reports", mgr)
+    issued = next(r for r in reports if r["status"] == "issued")
+    draft = next(r for r in reports if r["status"] == "draft")
+    s, pdf1, hdr = call("GET", f"/api/court-reports/{issued['id']}/pdf", mgr, raw=True)
+    check("TC-12", s == 200 and pdf1[:4] == b"%PDF", f"issued report {issued['report_number']} v{issued['version']} downloads as stored PDF ({len(pdf1):,} B)")
+    s, v = upload("/api/verify", "copy.pdf", pdf1)
+    check("TC-12", s == 200 and v["match"] and v["current"], f"public verify of the issued file → {v.get('message', '')[:70]}")
+    tampered = bytearray(pdf1); tampered[len(tampered) // 2] ^= 0x01
+    s, v = upload("/api/verify", "tampered.pdf", bytes(tampered))
+    check("TC-12", s == 200 and not v["match"], "one flipped byte → verification fails (no match)")
+    s, d, _ = call("GET", f"/api/verify/{issued['report_number']}")
+    check("TC-12", s == 200 and d["versions"][0]["sha256"], "public report-number lookup works without login")
+    s, d, _ = call("PUT", f"/api/court-reports/{issued['id']}/content", mgr, {"content": {"findings": "edited after issue"}})
+    check("TC-12", s == 409 and code(d) == "COURT_WORKFLOW", f"editing an issued report → HTTP {s} {code(d)}")
+    s, d, _ = call("PUT", f"/api/court-reports/{draft['id']}/content", rev, {"content": {"findings": "reviewer edit"}})
+    check("TC-12", s == 403, f"reviewer cannot edit the examiner's draft → HTTP {s}")
+    s, d, _ = call("PUT", f"/api/court-reports/{draft['id']}/content", ama,
+                   {"content": {"findings": "1. SMS templates recovered from E01.\n\n2. TC-12: E02 wallet addresses match victims' transfers.",
+                                "opinion": "TC-12 opinion: findings support the SIM-swap allegation."}})
+    check("TC-12", s == 200, f"author saves draft sections → HTTP {s}")
+    s, d, _ = call("POST", f"/api/court-reports/{draft['id']}/submit", ama, {"reviewer_id": uid["REV-401"], "pin": "0000", "confirm_declaration": True})
+    check("TC-12", s == 422 and code(d) == "PIN_FAILED", f"submit with wrong PIN → HTTP {s} {code(d)}")
+    s, d, _ = call("POST", f"/api/court-reports/{draft['id']}/submit", ama, {"reviewer_id": uid["DES-301"], "pin": "3301", "confirm_declaration": True})
+    check("TC-12", s == 409 and code(d) == "ISO17025_IMPARTIALITY", f"author as own reviewer → HTTP {s} {code(d)}")
+    s, d, _ = call("POST", f"/api/court-reports/{draft['id']}/submit", ama, {"reviewer_id": uid["REV-401"], "pin": "3301", "confirm_declaration": True})
+    check("TC-12", s == 200, f"examiner signs with PIN and submits to REV-401 → HTTP {s}")
+    s, d, _ = call("PUT", f"/api/court-reports/{draft['id']}/content", ama, {"content": {"findings": "late change"}})
+    check("TC-12", s == 409, f"content locked once submitted → HTTP {s}")
+    s, d, _ = call("POST", f"/api/court-reports/{draft['id']}/review", rev, {"decision": "approve", "comments": "TC-12 verified.", "pin": "4401"})
+    check("TC-12", s == 200, f"independent reviewer approves with PIN → HTTP {s}")
+    s, d, _ = call("POST", f"/api/court-reports/{draft['id']}/issue", mgr, {"pin": "1001"})
+    check("TC-12", s == 200 and len(d.get("sha256", "")) == 64, f"Lab Manager issues → SHA-256 {d.get('sha256', '')[:16]}… registered")
+    s, pdf2, _ = call("GET", f"/api/court-reports/{draft['id']}/pdf", ama, raw=True)
+    import hashlib as _h
+    check("TC-12", _h.sha256(pdf2).hexdigest() == d.get("sha256"), "downloaded PDF is byte-identical to the registered hash")
+    # Gates: expired certificate & open NCW
+    s, k8, _ = call("POST", "/api/court-reports", kwame, {"case_id": by_num["0008"]["id"]})
+    s, d, _ = call("PUT", f"/api/court-reports/{k8['id']}/content", kwame, {"content": {"findings": "x", "opinion": "y"}})
+    s, d, _ = call("POST", f"/api/court-reports/{k8['id']}/submit", kwame, {"reviewer_id": uid["REV-401"], "pin": "3302", "confirm_declaration": True})
+    check("TC-12", s == 409 and code(d) == "ISO17025_6_2", f"examiner with expired mobile cert cannot sign → HTTP {s} {code(d)}")
+    s, m9, _ = call("POST", "/api/court-reports", mgr, {"case_id": by_num["0009"]["id"]})
+    call("PUT", f"/api/court-reports/{m9['id']}/content", mgr, {"content": {"findings": "x", "opinion": "y"}})
+    call("POST", f"/api/court-reports/{m9['id']}/submit", mgr, {"reviewer_id": uid["REV-401"], "pin": "1001", "confirm_declaration": True})
+    call("POST", "/api/quality/ncw", mgr, {"case_id": by_num["0009"]["id"], "title": "TC-12 open NCW",   # TC-09 resolved the seeded one
+                                           "description": "Raised to test the court-report NCW gate.", "clause": "7.10", "severity": "Major"})
+    s, d, _ = call("POST", f"/api/court-reports/{m9['id']}/review", rev, {"decision": "approve", "comments": "TC-12 NCW gate check", "pin": "4401"})
+    check("TC-12", s == 409 and code(d) == "ISO17025_7_10", f"approval blocked while case has open NCW → HTTP {s} {code(d)}")
+    # Amendment: v2 supersedes v1, v1 stays verifiable but flagged
+    s, v2, _ = call("POST", f"/api/court-reports/{issued['id']}/amend", ama, {"reason": "TC-12: corrected IP sign-in time in finding 2"})
+    call("POST", f"/api/court-reports/{v2['id']}/submit", ama, {"reviewer_id": uid["REV-401"], "pin": "3301", "confirm_declaration": True})
+    call("POST", f"/api/court-reports/{v2['id']}/review", rev, {"decision": "approve", "comments": "Amendment checked.", "pin": "4401"})
+    s, d, _ = call("POST", f"/api/court-reports/{v2['id']}/issue", mgr, {"pin": "1001"})
+    s2, v = upload("/api/verify", "old.pdf", pdf1)
+    check("TC-12", s == 200 and v2["version"] == 2 and v["match"] and not v["current"] and v["report"]["status"] == "superseded",
+          f"amended v2 issued; original v1 still verifies but is flagged SUPERSEDED")
+    _, ev, _ = call("GET", f"/api/court-reports/{v2['id']}", mgr)
+    acts = [e["action"] for e in ev["events"]]
+    check("TC-12", acts[:1] == ["amended"] and "issued" in acts and all(e["pin_verified"] for e in ev["events"] if e["action"] in ("submitted", "approved", "issued")),
+          f"append-only signature trail: {acts}")
 
     passed = sum(ok for _, ok, _ in results)
     tcs = sorted({tc for tc, _, _ in results})

@@ -19,6 +19,7 @@ PERMS: dict[str, set[str]] = {
         "review.assign", "review.submit", "ncw.create", "ncw.resolve",
         "audit.read", "analytics.read", "users.read",
         "requests.read_all", "requests.triage", "requests.decide", "requests.convert",
+        "court.read", "court.draft", "court.authorize",
     },
     "CUSTODIAN": {
         "cases.read_basic", "exhibits.read", "exhibits.write",
@@ -33,14 +34,17 @@ PERMS: dict[str, set[str]] = {
         "cases.read_assigned", "worklog.read", "worklog.create", "entities.write",
         "exhibits.read", "custody.read", "custody.write",
         "forensics.read", "forensics.write", "quality.read", "review.submit", "ncw.create", "users.read",
+        "court.read", "court.draft", "court.review",
     },
     "REVIEWER": {
         "cases.read_review", "worklog.read", "exhibits.read", "custody.read",
         "forensics.read", "quality.read", "review.decide", "ncw.create", "users.read",
+        "court.read", "court.review",
     },
     "AUDITOR": {
         "cases.read_all", "worklog.read", "exhibits.read", "custody.read", "custody.verify",
         "quality.read", "audit.read", "analytics.read", "users.read", "requests.read_all",
+        "court.read",
     },
     # External investigating officer: submits requests and tracks only their own.
     # No case, exhibit, custody or findings permissions at all.
@@ -55,6 +59,7 @@ MODULES = [
     ("evidence", "Evidence & Vault", {"exhibits.read"}),
     ("custody", "Chain of Custody", {"custody.read"}),
     ("forensics", "Forensic Modules", {"forensics.read"}),
+    ("court", "Court Reports", {"court.read"}),
     ("quality", "Quality (ISO 17025)", {"quality.read"}),
     ("audit", "Audit & Analytics", {"audit.read", "analytics.read"}),
 ]

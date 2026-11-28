@@ -3,6 +3,7 @@
 Files are streamed once; SHA-256 and MD5 are computed server-side while reading.
 """
 import hashlib
+import io
 import os
 import re
 import tempfile
@@ -56,6 +57,18 @@ def store_upload(upload: UploadFile, prefix: str) -> dict:
             uri, backend = f"file://{os.path.abspath(path)}", "filesystem"
     return {"filename": _safe(upload.filename), "size_bytes": size, "sha256": sha.hexdigest(),
             "md5": md5.hexdigest(), "storage_uri": uri, "storage_backend": backend}
+
+
+def store_bytes(data: bytes, prefix: str, filename: str, content_type: str = "application/pdf") -> dict:
+    """Store an exact byte sequence (e.g. an issued court report) and return its hashes + URI."""
+    class _U:  # minimal UploadFile stand-in
+        def __init__(self):
+            self.filename, self.content_type, self.file = filename, content_type, io.BytesIO(data)
+    return store_upload(_U(), prefix)
+
+
+def read_stored(uri: str) -> bytes:
+    return b"".join(open_stored(uri))
 
 
 def open_stored(uri: str):

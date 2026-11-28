@@ -26,6 +26,7 @@ class Settings:
     BRAND_SHORT: str = os.getenv("BRAND_SHORT", "GPS Cybercrime Lab")
     BRAND_REF_PREFIX: str = os.getenv("BRAND_REF_PREFIX", "GPS-CCU")
     BRAND_CLASSIFICATION: str = os.getenv("BRAND_CLASSIFICATION", "RESTRICTED — LAW ENFORCEMENT SENSITIVE")
+    PUBLIC_BASE_URL: str = os.getenv("PUBLIC_BASE_URL", "http://localhost:3000").rstrip("/")
     BRAND_LOGO_PATH: str = os.getenv("BRAND_LOGO_PATH", "")
     CORS_ORIGINS: list[str] = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
 

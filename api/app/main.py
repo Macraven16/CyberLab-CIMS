@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from . import db
 from .config import settings
-from .routers import audit, auth, cases, evidence, forensics, reports, requests
+from .routers import audit, auth, cases, court, evidence, forensics, reports, requests
 
 
 @asynccontextmanager
@@ -19,7 +19,7 @@ app = FastAPI(title="CyberLab CIMS API", version="1.0-local", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=settings.CORS_ORIGINS, allow_credentials=True,
                    allow_methods=["*"], allow_headers=["*"], expose_headers=["Content-Disposition", "X-SHA256"])
 
-for r in (auth.router, cases.router, evidence.router, forensics.router, audit.router, reports.router, requests.router):
+for r in (auth.router, cases.router, evidence.router, forensics.router, audit.router, reports.router, requests.router, court.router):
     app.include_router(r)
 
 # Strict production safeguard: role switcher, tamper simulator and reset exist ONLY in TEST_MODE.

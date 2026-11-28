@@ -67,6 +67,31 @@ Every logged-in officer has a **Reports** module, and each case page has a **Gen
 
 To change the logo, drop the official crest at `api/brand/logo.png`. See `api/brand/README.md` for details.
 
+## Court-ready expert reports
+
+**Court Reports** (sidebar) produces controlled expert reports intended to be tendered in court. Each case page also has a **Court report** button.
+
+1. **Draft:** the examiner writes the instructions, background, methodology, findings, opinion and limitations. The system fills in, and later freezes, everything it already knows:
+   - the legal authority from the agency request;
+   - exhibits and seal condition, with custody-chain integrity;
+   - acquisitions, with the write-blocker or tool used and its calibration;
+   - evidence file hashes;
+   - the examiner's certifications.
+
+   Drafts print with a "DRAFT — NOT FOR COURT USE" watermark.
+2. **Sign and submit:** the examiner confirms the declaration of duty to the court and signs with their PIN. The database rejects the signature if the examiner's certification for that discipline has expired (Clause 6.2). Content locks at this point.
+3. **Technical review:** an independent reviewer approves or returns the report, signing with their PIN. The database rejects anyone who worked on the case, and the author.
+4. **Authorise and issue:** the Lab Manager signs with their PIN. Issue is blocked while the case has open NCW or any custody chain fails verification. On issue:
+   - system facts are snapshotted;
+   - the final PDF is stored byte-for-byte;
+   - its **SHA-256 is registered**, and every page carries a QR code to the public verification page.
+5. **Verify, with no login:** `http://localhost:3000/verify`. Upload a PDF to see one of three results: *Authentic and current*, *Authentic but superseded or withdrawn*, or *Not verified* (any change, even one byte).
+6. **Amend or withdraw:** issued reports are never edited. An amendment creates version 2 with a printed reason and supersedes version 1, which stays on record and still verifies, flagged *superseded*. Withdrawal requires a reason and a PIN.
+
+Every action is written to the append-only `court_report_events` signature trail and the system audit log. The seed includes one issued report (`GPS-CCU-CR-2026-0001`, case 0001) and one draft (case 0005).
+
+> The report template follows common expert-evidence practice and ISO/IEC 17025 §7.8 reporting requirements. Have the declaration wording and format reviewed by the Attorney-General's Department or your prosecutors before relying on it in proceedings. In production, set `PUBLIC_BASE_URL` to the lab's real verification address so the QR codes resolve.
+
 ## Acceptance suite (PRD §7)
 
 Run all 10 PRD test cases, plus TC-11 for the agency request portal, automatically against the running stack. The script needs only the Python standard library.
