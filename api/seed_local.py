@@ -57,6 +57,40 @@ USERS = [
     ("des.kwame@cyberlab.local", "Kwame Adjei", "DES", "DES-302", "3302"),
     ("reviewer@cyberlab.local", "Efua Darko", "REVIEWER", "REV-401", "4401"),
     ("auditor@cyberlab.local", "Kwesi Appiah", "AUDITOR", "AUD-501", "5501"),
+    ("requester@cyberlab.local", "Akosua Frimpong", "REQUESTER", "REQ-601", "6601"),  # external investigating officer
+]
+
+REQ_AGENCY = "CID Financial Crimes"
+REQ_CONTACT = "+233 30 000 4471 · a.frimpong@cid.example"
+
+# Agency examination requests (portal). status, days_ago, fields, items, entities, comments
+REQUESTS = [
+    {"status": "submitted", "days": 0.3, "offence": "Mobile-money agent fraud", "urgency": "Urgent", "discipline": "mobile",
+     "exams": "Extract call logs, SMS and MoMo app data from two seized handsets; identify linked wallets.",
+     "authority": "Search warrant SW/ACC/2026/1184 (Accra Circuit Court)",
+     "summary": "Agent network suspected of reversing customer MoMo deposits. Handsets seized at a kiosk in Madina.",
+     "items": [("smartphone", "Samsung", "Galaxy A14", "IMEI 351234560011223", "TS-REQ-0101"),
+               ("smartphone", "itel", "A70", "IMEI 352200110044556", "TS-REQ-0102")],
+     "entities": [("suspect", "Agent 'Kojo Cash' (name unconfirmed)"), ("phone", "+233 24 000 1188")],
+     "comments": []},
+    {"status": "triaged", "days": 2, "offence": "Invoice fraud against district assembly", "urgency": "Normal", "discipline": "computer",
+     "exams": "Image laptop; recover email artefacts and altered invoice documents; timeline of edits.",
+     "authority": "Court order CO/KSI/2026/0412",
+     "summary": "Procurement officer suspected of altering supplier invoices before payment.",
+     "items": [("laptop", "HP", "EliteBook 840 G7", "5CG1234XYZ", "TS-REQ-0201")],
+     "entities": [("suspect", "Procurement officer (staff no. DA-118)"), ("email", "procurement.da@example.gov")],
+     "comments": [(1.5, "MGR-001", "Received. Please confirm whether the laptop is BitLocker-protected and send a copy of the court order.", False),
+                  (1.4, "REQ-601", "Court order copy sent by dispatch rider. BitLocker status unknown — device was powered off at seizure.", False),
+                  (1.0, "MGR-001", "Likely computer discipline; DES-302 has capacity. Await device delivery.", True)]},
+    {"status": "converted", "days": 15, "case": 5, "offence": "SIM-swap fraud", "urgency": "Urgent", "discipline": "mobile",
+     "exams": "Logical/file-system extraction of two handsets and the USB drive; recover SIM-swap request templates and wallet addresses.",
+     "authority": "Search warrant SW/ACC/2026/0977",
+     "summary": "Syndicate suspected of SIM-swap takeovers of mobile-money accounts.",
+     "items": [("smartphone", "Tecno", "Camon 20", "IMEI 352104118845671", "TS-20051"),
+               ("smartphone", "Infinix", "Hot 30", "IMEI 359911204477813", "TS-20052"),
+               ("usb", "Transcend", "JetFlash 16GB", "TJF16-22841", "TS-20053")],
+     "entities": [("suspect", "K. Tetteh")],
+     "comments": [(14.5, "MGR-001", "Accepted — warrant verified. Converting to case.", False)]},
 ]
 
 CERTS = [
@@ -347,12 +381,38 @@ def seed(conn: psycopg.Connection) -> None:
     except Exception as exc:  # noqa: BLE001
         print(f"[seed] WARNING: could not seed sample files into {settings.STORAGE_BACKEND}: {exc}")
 
+    # --- agency requests (portal); the converted one feeds CYB-0005 and links to its exhibits
+    req_n = 0
+    for i, r in enumerate(REQUESTS, 1):
+        num = f"REQ-{year}-{i:04d}"
+        comments = [{"at": ago(d).isoformat(), "by_name": next(u[1] for u in USERS if u[3] == b), "by_badge": b,
+                     "role": next(u[2] for u in USERS if u[3] == b), "text": t, "internal": internal}
+                    for d, b, t, internal in r["comments"]]
+        conv = r["status"] == "converted"
+        cur.execute("""INSERT INTO service_requests (request_number, submitted_by, requesting_agency, officer_name, officer_contact,
+                              offence, urgency, discipline, requested_examinations, legal_authority, summary, entities, status, comments,
+                              decided_by, decided_at, case_id, converted_by, converted_at, created_at, updated_at)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                    (num, uid["REQ-601"], REQ_AGENCY, "Det. Insp. Akosua Frimpong", REQ_CONTACT, r["offence"], r["urgency"],
+                     r["discipline"], r["exams"], r["authority"], r["summary"],
+                     Jsonb([{"entity_type": t, "value": v, "notes": ""} for t, v in r["entities"]]), r["status"], Jsonb(comments),
+                     mgr if conv else None, ago(r["days"] - 0.5) if conv else None, case_id[r["case"]] if conv else None,
+                     mgr if conv else None, ago(r["days"] - 0.5) if conv else None, ago(r["days"]), ago(r["days"] - 0.5 if conv else 0)))
+        rid = cur.fetchone()["id"]
+        for j, (cat, make, model, serial, seal) in enumerate(r["items"], 1):
+            ex = exhibit_ids.get(f"{case_meta[r['case']]['number']}-E{j:02d}") if conv else None
+            cur.execute("""INSERT INTO request_items (request_id, item_no, category, make, model, serial_imei, seal_no, description, exhibit_id)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                        (rid, j, cat, make, model, serial, seal, f"{make} {model} declared by requesting officer", ex))
+        req_n += 1
+    cur.execute("SELECT setval('request_number_seq', %s)", (len(REQUESTS),))
+
     cur.execute("ALTER TABLE officer_work_logs ENABLE TRIGGER owl_gate")
     cur.execute("ALTER TABLE case_assignments ENABLE TRIGGER ca_competence")
     cur.execute("INSERT INTO audit_log (action, detail) VALUES ('system.seed', %s)",
                 (Jsonb({"cases": len(CASES), "exhibits": ex_count, "work_logs": wl, "files": files}),))
     conn.commit()
-    print(f"[seed] OK — 7 users, {len(CASES)} cases, {ex_count} exhibits, {wl} work logs, {len(EQUIPMENT)} equipment, "
+    print(f"[seed] OK — {len(USERS)} users, {len(CASES)} cases, {req_n} agency requests, {ex_count} exhibits, {wl} work logs, {len(EQUIPMENT)} equipment, "
           f"1 open NCW, {files} sample files.")
 
 

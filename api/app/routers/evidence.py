@@ -99,6 +99,7 @@ class ExhibitIn(BaseModel):
     submitting_pin: str | None = None
     custodian_pin: str = Field(min_length=4)
     notes: str = ""
+    request_item_id: str | None = None  # declared item from an agency request being received
 
 
 def _check_pin(cur, user_id, pin: str | None) -> bool:
@@ -137,6 +138,15 @@ def register_exhibit(body: ExhibitIn, user: dict = Depends(require("exhibits.wri
                         (ex["id"], body.submitted_by_id, user["id"], loc,
                          (body.notes or "Exhibit received at lab intake") + ("" if body.seal_intact else " — TAMPER SEAL BROKEN ON ARRIVAL"),
                          submit_ok, user["id"]))
+            if body.request_item_id:
+                cur.execute("""UPDATE request_items i SET exhibit_id = %s FROM service_requests r
+                               WHERE i.id = %s AND r.id = i.request_id AND r.case_id = %s AND i.exhibit_id IS NULL
+                               RETURNING r.request_number, i.item_no""", (ex["id"], body.request_item_id, body.case_id))
+                linked = cur.fetchone()
+                if not linked:
+                    bad("That declared item does not belong to this case or has already been received")
+                audit(cur, user, "request.item_received", "exhibit", ex["id"], exhibit_number=ex["exhibit_number"],
+                      request_number=linked["request_number"], item_no=linked["item_no"])
             if not body.seal_intact:
                 cur.execute("""INSERT INTO nonconforming_work (case_id, exhibit_id, title, description, clause, severity, raised_by)
                                VALUES (%s,%s,%s,%s,'7.10','Major',%s)""",

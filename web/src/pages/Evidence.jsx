@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Plus, QrCode, ScanLine, Search, Radio, ClipboardList, Camera, Map } from 'lucide-react'
 import { api, qs } from '../lib/api'
@@ -31,12 +31,25 @@ function RegisterModal({ open, onClose, onDone, layout }) {
   const [err, setErr] = useState(null)
   const [busy, setBusy] = useState(false)
   const set = (k) => (e) => setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value })
+  const { user } = useAuth()
+  const canLinkRequests = user.perms.includes('requests.items') || user.perms.includes('requests.read_all')
+  const [declared, setDeclared] = useState([])
+  const [itemId, setItemId] = useState('')
+  useEffect(() => {
+    setDeclared([]); setItemId('')
+    if (canLinkRequests && f.case_id) api.get(`/api/requests/intake-items?case_id=${f.case_id}`).then(setDeclared).catch(() => {})
+  }, [f.case_id, canLinkRequests])
+  const pickDeclared = (id) => {
+    setItemId(id)
+    const it = declared.find((d) => d.id === id)
+    if (it) setF({ ...f, category: it.category, make: it.make, model: it.model, serial_imei: it.serial_imei, tamper_seal_no: it.seal_no, description: it.description, requires_faraday: ['smartphone', 'tablet', 'sim_card'].includes(it.category) })
+  }
   const faradayMismatch = f.requires_faraday && loc.locker && !loc.locker.startsWith('Faraday')
 
   const submit = async () => {
     setBusy(true); setErr(null)
     try {
-      const ex = await api.post('/api/exhibits', { ...f, ...loc, rack: loc.rack || null, shelf: loc.shelf || null, locker: loc.locker || null, submitted_by_id: f.submitted_by_id || null, submitting_pin: f.submitting_pin || null })
+      const ex = await api.post('/api/exhibits', { ...f, ...loc, request_item_id: itemId || null, rack: loc.rack || null, shelf: loc.shelf || null, locker: loc.locker || null, submitted_by_id: f.submitted_by_id || null, submitting_pin: f.submitting_pin || null })
       if (photo) { const fd = new FormData(); fd.append('file', photo); await api.upload(`/api/exhibits/${ex.id}/photo`, fd) }
       toast(`Registered ${ex.exhibit_number} — intake custody row hashed`)
       onDone(ex); onClose()
@@ -47,6 +60,14 @@ function RegisterModal({ open, onClose, onDone, layout }) {
       <ErrorBanner error={err} onClose={() => setErr(null)} />
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Case" className="sm:col-span-2"><select className="input" value={f.case_id} onChange={set('case_id')}><option value="">Select case…</option>{(cases || []).filter((c) => c.status_group !== 'Finished').map((c) => <option key={c.id} value={c.id}>{c.case_number} · {c.title}</option>)}</select></Field>
+        {declared.length > 0 && (
+          <Field label="Declared item from agency request" className="sm:col-span-2" hint="Links the new exhibit to the requester's declared item so they can track its progress">
+            <select className="input" value={itemId} onChange={(e) => pickDeclared(e.target.value)}>
+              <option value="">Not from the request / undeclared item</option>
+              {declared.map((d) => <option key={d.id} value={d.id}>{d.request_number} · item {d.item_no}: {titleCase(d.category)} {d.make} {d.model} {d.serial_imei && `· ${d.serial_imei}`}</option>)}
+            </select>
+          </Field>
+        )}
         <Field label="Device category"><select className="input" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value, requires_faraday: ['smartphone', 'tablet', 'sim_card'].includes(e.target.value) })}>{CATEGORIES.map((c) => <option key={c} value={c}>{titleCase(c)}</option>)}</select></Field>
         <Field label="Serial / IMEI"><input className="input font-mono" value={f.serial_imei} onChange={set('serial_imei')} /></Field>
         <Field label="Make"><input className="input" value={f.make} onChange={set('make')} /></Field>

@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Automated run of the PRD Section 7 local acceptance suite (TC-01 … TC-10).
+"""Automated run of the PRD Section 7 local acceptance suite (TC-01 … TC-10)
+plus TC-11, the agency request portal (requester → Lab Manager → case → intake).
 
     python3 scripts/acceptance_test.py              # resets + reseeds first, then runs all tests
     python3 scripts/acceptance_test.py --no-reset   # run against current data
+    CIMS_API=http://localhost:8001 python3 scripts/acceptance_test.py   # another API instance
 
 Needs only the Python standard library and a running stack with TEST_MODE=true.
 """
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
 
-API = "http://localhost:8000"
-PINS = {"MGR-001": "1001", "CUS-101": "1101", "DFR-201": "2201", "DES-301": "3301", "DES-302": "3302"}
+API = os.getenv("CIMS_API", "http://localhost:8000")
+PINS = {"MGR-001": "1001", "CUS-101": "1101", "DFR-201": "2201", "DES-301": "3301", "DES-302": "3302", "REQ-601": "6601"}
 results: list[tuple[str, bool, str]] = []
 
 
@@ -167,6 +170,57 @@ def main():
     _, tl, _ = call("GET", f"/api/exhibits/{e1['id']}/custody", mgr)
     check("TC-10", s == 200 and pdf[:4] == b"%PDF" and len(tl["events"]) >= 3,
           f"{hdr.get('content-disposition') or hdr.get('Content-Disposition')} · {len(pdf):,} bytes · {len(tl['events'])} custody events")
+
+    print("\nTC-11 Agency request portal (requester → Lab Manager → case → intake)")
+    req, _ = login("requester@cyberlab.local")
+    _, me, _ = call("GET", "/api/auth/me", req)
+    check("TC-11", [m["key"] for m in me["modules"]] == ["requests"], f"requester navigation = {[m['key'] for m in me['modules']]}")
+    blocked = [(p, call("GET", p, req)[0]) for p in ("/api/cases", "/api/exhibits", "/api/forensics/files", "/api/audit/log")]
+    check("TC-11", all(st == 403 for _, st in blocked), "requester blocked from " + ", ".join(f"{p} ({st})" for p, st in blocked))
+    _, seeded, _ = call("GET", "/api/requests", req)
+    check("TC-11", {r["status"] for r in seeded} >= {"submitted", "triaged", "converted"} and all("case_status" not in r for r in seeded),
+          f"requester sees own {len(seeded)} seeded requests ({', '.join(sorted({r['status'] for r in seeded}))}), status group only")
+    s, new, _ = call("POST", "/api/requests", req, {
+        "requesting_agency": "CID Financial Crimes", "officer_name": "Det. Insp. Akosua Frimpong", "officer_contact": "+233 30 000 4471",
+        "offence": "TC-11 romance scam", "urgency": "High", "discipline": "mobile",
+        "requested_examinations": "Extract chat history and payment screenshots", "legal_authority": "SW/ACC/2026/TC11",
+        "items": [{"category": "smartphone", "make": "Samsung", "model": "Galaxy A34", "serial_imei": "IMEI 350000000000111", "seal_no": "TS-TC11-1"},
+                  {"category": "sim_card", "make": "MTN", "serial_imei": "8923301000000000111"}],
+        "entities": [{"entity_type": "suspect", "value": "TC-11 suspect"}, {"entity_type": "phone", "value": "+233 20 000 1111"}]})
+    check("TC-11", s == 201 and new["status"] == "submitted" and new["request_number"].startswith("REQ-"),
+          f"requester submits {new.get('request_number')} → HTTP {s} ({new.get('status')})")
+    rid = new["id"]
+    s, d, _ = call("POST", f"/api/requests/{rid}/convert", req, {})
+    check("TC-11", s == 403, f"requester cannot convert their own request → HTTP {s}")
+    s, d, _ = call("POST", f"/api/requests/{rid}/comments", mgr, {"text": "TC-11 internal: route to DES-301", "internal": True})
+    call("POST", f"/api/requests/{rid}/comments", mgr, {"text": "TC-11: please deliver both items sealed."})
+    _, rq, _ = call("GET", f"/api/requests/{rid}", req)
+    check("TC-11", s == 201 and d["status"] == "triaged" and len(rq["comments"]) == 1 and not rq["comments"][0]["internal"],
+          f"Lab Manager triage comment → {d.get('status')}; requester sees {len(rq['comments'])} of 2 comments (internal note hidden)")
+    s, d, _ = call("POST", f"/api/requests/{rid}/decision", mgr, {"decision": "reject", "reason": ""})
+    check("TC-11", s == 422, f"reject without a reason → HTTP {s}")
+    s, conv, _ = call("POST", f"/api/requests/{rid}/convert", mgr, {"lead_officer_id": uid["DES-301"]})
+    check("TC-11", s == 201 and conv["case_number"].startswith("CYB-"), f"Convert to case → HTTP {s} {conv.get('case_number')}")
+    _, case, _ = call("GET", f"/api/cases/{conv['case_id']}", mgr)
+    check("TC-11", case["status"] == "Intake" and case["requesting_agency"] == "CID Financial Crimes" and case["lead_badge"] == "DES-301"
+          and {e["value"] for e in case["entities"]} >= {"TC-11 suspect", "+233 20 000 1111"},
+          f"{case['case_number']} in {case['status']}, lead {case['lead_badge']}, {len(case['entities'])} entities copied")
+    s, d, _ = call("POST", f"/api/requests/{rid}/convert", mgr, {})
+    check("TC-11", s == 409 and code(d) == "REQUEST_CLOSED", f"second conversion → HTTP {s} {code(d)}")
+    _, aud, _ = call("GET", "/api/audit/log?action=request.convert", mgr)
+    check("TC-11", any(a["entity_id"] == rid for a in aud), "request.convert recorded in the audit log")
+    _, items, _ = call("GET", f"/api/requests/intake-items?case_id={conv['case_id']}", cus)
+    phone = next(i for i in items if i["category"] == "smartphone")
+    s, ex, _ = call("POST", "/api/exhibits", cus, {"case_id": conv["case_id"], "category": "smartphone", "make": phone["make"], "model": phone["model"],
+                                                  "serial_imei": phone["serial_imei"], "tamper_seal_no": phone["seal_no"], "requires_faraday": True,
+                                                  "custodian_pin": PINS["CUS-101"], "request_item_id": phone["id"]})
+    _, rq, _ = call("GET", f"/api/requests/{rid}", req)
+    prog = {i["item_no"]: i["progress"] for i in rq["items"]}
+    check("TC-11", s == 201 and prog == {1: "Received — in secure vault", 2: "Awaiting delivery to lab"}
+          and rq["status_group"] == "Pending" and "case_status" not in rq,
+          f"custodian receives item 1 as {ex.get('exhibit_number')}; requester tracker: {prog}, case group {rq.get('status_group')}")
+    blocked = [call("GET", p, req)[0] for p in (f"/api/cases/{conv['case_id']}", f"/api/cases/{conv['case_id']}/worklogs", f"/api/exhibits/{ex['id']}/custody")]
+    check("TC-11", all(st == 403 for st in blocked), f"requester cannot open the case, work logs or custody (HTTP {blocked})")
 
     passed = sum(ok for _, ok, _ in results)
     tcs = sorted({tc for tc, _, _ in results})

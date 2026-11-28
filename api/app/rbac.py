@@ -7,6 +7,7 @@ ROLE_LABELS = {
     "DES": "DES (Forensic Examiner)",
     "REVIEWER": "Technical / Peer Reviewer",
     "AUDITOR": "System Auditor",
+    "REQUESTER": "Requesting Officer (External Agency)",
 }
 
 PERMS: dict[str, set[str]] = {
@@ -17,10 +18,12 @@ PERMS: dict[str, set[str]] = {
         "forensics.read", "forensics.write", "quality.read", "quality.manage",
         "review.assign", "review.submit", "ncw.create", "ncw.resolve",
         "audit.read", "analytics.read", "users.read",
+        "requests.read_all", "requests.triage", "requests.decide", "requests.convert",
     },
     "CUSTODIAN": {
         "cases.read_basic", "exhibits.read", "exhibits.write",
         "custody.read", "custody.write", "custody.verify", "users.read",
+        "requests.items",  # sees declared items of converted requests so intake can link them
     },
     "DEFR": {
         "cases.read_assigned", "cases.create", "worklog.read", "worklog.create", "entities.write",
@@ -37,13 +40,17 @@ PERMS: dict[str, set[str]] = {
     },
     "AUDITOR": {
         "cases.read_all", "worklog.read", "exhibits.read", "custody.read", "custody.verify",
-        "quality.read", "audit.read", "analytics.read", "users.read",
+        "quality.read", "audit.read", "analytics.read", "users.read", "requests.read_all",
     },
+    # External investigating officer: submits requests and tracks only their own.
+    # No case, exhibit, custody or findings permissions at all.
+    "REQUESTER": {"requests.submit", "requests.read_own"},
 }
 
 # Navigation modules and the permission(s) that unlock each one
 MODULES = [
     ("command", "Command Centre", {"command.read"}),
+    ("requests", "Agency Requests", {"requests.submit", "requests.read_own", "requests.read_all"}),
     ("cases", "Case Management", {"cases.read_all", "cases.read_basic", "cases.read_assigned", "cases.read_review"}),
     ("evidence", "Evidence & Vault", {"exhibits.read"}),
     ("custody", "Chain of Custody", {"custody.read"}),

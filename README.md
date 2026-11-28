@@ -40,6 +40,19 @@ All accounts use the password **`CyberLab!2026`** (set by `SEED_PASSWORD` in `.e
 | des.kwame@cyberlab.local | DES | DES-302 | 3302 | **Expired mobile cert**, used to verify Clause 6.2 blocking |
 | reviewer@cyberlab.local | Peer Reviewer | REV-401 | 4401 | Technical review. Cannot review own work |
 | auditor@cyberlab.local | System Auditor | AUD-501 | 5501 | Read-only audit trails, hash verification, analytics |
+| requester@cyberlab.local | Requesting Officer (external agency) | REQ-601 | 6601 | Agency request portal only: submits examination requests and tracks their own. No access to cases, custody or findings |
+
+## Agency request portal
+
+Investigating officers from outside agencies don't get case access. They get an **Agency Requests** module instead:
+
+1. **Submit.** The requester (`requester@cyberlab.local`) fills in the agency, officer contact, offence, urgency, type of examination, legal authority (warrant or court order reference), the examinations wanted, persons and identifiers of interest, and a list of the items they will deliver. Each request gets a `REQ-<year>-NNNN` number.
+2. **Triage.** The Lab Manager works the **request inbox**. The first comment on a new request moves it to *triaged*. Comments can be marked *internal*, which the requester never sees. Requests can be accepted, or rejected with a reason that the requester does see.
+3. **Convert to case** (two clicks: **Convert to case** on the inbox row, then **Create case**). This creates a `CYB-<year>-NNNN` case in *Intake* through `next_case_number()`, copies the agency, offence and declared persons/identifiers into `case_entities`, optionally assigns a lead (the Clause 6.2 competence gate still applies), and writes `case.create` and `request.convert` to the audit log.
+4. **Receive.** Declared items are not exhibits until they physically arrive. When the custodian registers an exhibit for that case, the intake form offers the request's declared items, prefills the device details, and links the new exhibit to the declared item. Chain of custody starts at that intake, as before.
+5. **Track.** The requester's view shows a status stepper and, per declared item: the exhibit number, then *Awaiting delivery to lab*, *Received — in secure vault*, *Under examination* or *Released / returned*. For the case it shows the number and the status group (Pending / Ongoing / Finished) only. Findings are never exposed.
+
+The portal adds two tables (`service_requests`, `request_items`) in front of the 13-table core without changing how the core behaves. The `gate_request_status` trigger enforces the lifecycle (`submitted → triaged → accepted/rejected → converted`; rejected and converted are final; a rejection needs a reason), and requests can't be deleted. The seed includes three requests: one *submitted*, one *triaged* with a comment thread, and one *converted* that feeds CYB-0005 with its three exhibits linked.
 
 ## Reports (every officer)
 
@@ -56,13 +69,13 @@ To change the logo, drop the official crest at `api/brand/logo.png`. See `api/br
 
 ## Acceptance suite (PRD §7)
 
-Run all 10 test cases automatically against the running stack. The script needs only the Python standard library.
+Run all 10 PRD test cases, plus TC-11 for the agency request portal, automatically against the running stack. The script needs only the Python standard library.
 
 ```bash
 python3 scripts/acceptance_test.py
 ```
 
-The script resets the database first. Use `--no-reset` to run against the current data instead. For the TC-06 check at the SQL level using `psql` as the app role:
+The script resets the database first. Use `--no-reset` to run against the current data instead, and `CIMS_API=http://host:port` to point it at a different API. For the TC-06 check at the SQL level using `psql` as the app role:
 
 ```bash
 ./scripts/tc06_tamper_sql.sh
@@ -80,6 +93,7 @@ The script resets the database first. Use `--no-reset` to run against the curren
 | TC-08 | Acquisition with expired WB-004 blocked; calibrated tool accepted | `gate_work_log` trigger |
 | TC-09 | Self-review blocked; closure blocked while NCW open, allowed once resolved | `gate_peer_review`, `gate_case_status` |
 | TC-10 | Court-ready CoC PDF with metadata, custody table and SHA-256 hashes | `pdf.py` (ReportLab) |
+| TC-11 | Requester submits a request and is blocked from cases, exhibits, custody and audit; Lab Manager triages (internal note hidden from requester), converts to a CYB case with entities copied and audited; a second convert is refused; custodian intake links a declared item and the requester sees its progress | `routers/requests.py` + `gate_request_status` trigger |
 
 **Seeing tamper detection:** sign in as Lab Manager or Auditor, open an exhibit under *Chain of Custody*, and click **Simulate tamper** (Test Mode only). This edits a row as the database owner, bypassing the app, and the banner flips to **Tamper Detected**. Run `./scripts/reset.sh` to restore.
 
@@ -90,7 +104,7 @@ web (React + Vite + Tailwind, nginx :3000) ──/api──▶ api (FastAPI :800
                                                          └──────────────▶ MinIO :9000 (or ./local_evidence_store)
 ```
 
-- **`db/schema.sql`**: the 13 tables (`users`, `certifications`, `cases`, `case_assignments`, `case_entities`, `lab_equipment`, `exhibits`, `chain_of_custody`, `officer_work_logs`, `evidence_files`, `peer_reviews`, `nonconforming_work`, `audit_log`), plus the triggers, the `coc_verification` view and the grants. The ISO gates live in the database, so no client can bypass them.
+- **`db/schema.sql`**: the 13 core tables (`users`, `certifications`, `cases`, `case_assignments`, `case_entities`, `lab_equipment`, `exhibits`, `chain_of_custody`, `officer_work_logs`, `evidence_files`, `peer_reviews`, `nonconforming_work`, `audit_log`) and the two request-portal tables (`service_requests`, `request_items`), plus the triggers, the `coc_verification` view and the grants. The ISO gates live in the database, so no client can bypass them.
 - **Two DB roles.** `cims_owner` runs the schema and seed. The API connects as `cims_app`, which has no `UPDATE`/`DELETE`/`TRUNCATE` on the evidentiary tables.
 - **Hash chain.** Each custody row stores `row_hash = SHA-256(id | exhibit | action | parties | location | notes | PIN flags | recorder | UTC time | prev_row_hash)`. Genesis rows link to 64 zeros. Verification recomputes every row inside PostgreSQL.
 - **Evidence uploads** are hashed (SHA-256 + MD5) server-side while streaming. The upload limit is 100 MB in local mode.

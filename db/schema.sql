@@ -2,6 +2,8 @@
 -- CyberLab CIMS — Local PC Testing Edition
 -- Core schema (13 tables), append-only Chain of Custody with SHA-256
 -- hash chaining, ISO/IEC 17025 gates enforced in the database.
+-- Plus the agency request portal (tables 14-15: service_requests,
+-- request_items), which sits in front of the core and never alters it.
 --
 -- Executed by seed_local.py as the OWNER role (cims_owner). The API runs
 -- as the least-privilege role cims_app (see grants at the bottom).
@@ -17,7 +19,7 @@ SET search_path = cims, public;
 -- ---------------------------------------------------------------------
 -- Enumerations
 -- ---------------------------------------------------------------------
-CREATE TYPE lab_role AS ENUM ('LAB_MANAGER','CUSTODIAN','DEFR','DES','REVIEWER','AUDITOR');
+CREATE TYPE lab_role AS ENUM ('LAB_MANAGER','CUSTODIAN','DEFR','DES','REVIEWER','AUDITOR','REQUESTER');
 CREATE TYPE case_status AS ENUM (
   'Intake','Queued','Pending Reprocessing',      -- Pending
   'In Examination','Peer Review',                -- Ongoing
@@ -26,6 +28,8 @@ CREATE TYPE case_status AS ENUM (
 CREATE TYPE discipline AS ENUM ('mobile','computer','network','cloud');
 
 CREATE SEQUENCE case_number_seq START 1;
+CREATE TYPE request_status AS ENUM ('submitted','triaged','accepted','rejected','converted');
+CREATE SEQUENCE request_number_seq START 1;
 
 -- 1. users ---------------------------------------------------------------
 CREATE TABLE users (
@@ -229,6 +233,58 @@ CREATE TABLE audit_log (
 CREATE INDEX audit_at_idx ON audit_log(at DESC);
 
 -- =====================================================================
+-- Agency request portal (external examination requests)
+-- An investigating officer from a requesting agency submits a request and
+-- declares the items they will deliver. The lab triages it and converts it
+-- into a case; declared items are linked to exhibits when the custodian
+-- receives them at intake (chain of custody starts there, not here).
+-- =====================================================================
+
+-- 14. service_requests ---------------------------------------------------
+CREATE TABLE service_requests (
+  id                     uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  request_number         text NOT NULL UNIQUE,
+  submitted_by           uuid NOT NULL REFERENCES users(id),
+  requesting_agency      text NOT NULL,
+  officer_name           text NOT NULL,
+  officer_contact        text NOT NULL,
+  offence                text NOT NULL,
+  urgency                text NOT NULL DEFAULT 'Normal' CHECK (urgency IN ('Low','Normal','High','Urgent')),
+  discipline             discipline NOT NULL DEFAULT 'computer',
+  requested_examinations text NOT NULL,
+  legal_authority        text NOT NULL,          -- warrant / court order / production order reference
+  summary                text NOT NULL DEFAULT '',
+  entities               jsonb NOT NULL DEFAULT '[]'::jsonb,  -- [{entity_type, value, notes}]
+  status                 request_status NOT NULL DEFAULT 'submitted',
+  comments               jsonb NOT NULL DEFAULT '[]'::jsonb,  -- triage thread [{at, by_name, by_badge, role, text, internal}]
+  decision_reason        text,
+  decided_by             uuid REFERENCES users(id),
+  decided_at             timestamptz,
+  case_id                uuid UNIQUE REFERENCES cases(id),
+  converted_by           uuid REFERENCES users(id),
+  converted_at           timestamptz,
+  created_at             timestamptz NOT NULL DEFAULT now(),
+  updated_at             timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX sr_submitter_idx ON service_requests(submitted_by, created_at DESC);
+CREATE INDEX sr_status_idx ON service_requests(status, created_at DESC);
+
+-- 15. request_items (declared items; linked to an exhibit once received) --
+CREATE TABLE request_items (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  request_id   uuid NOT NULL REFERENCES service_requests(id),
+  item_no      int NOT NULL,
+  category     text NOT NULL CHECK (category IN ('smartphone','laptop','desktop','ssd','hdd','usb','tablet','sim_card','memory_card','other')),
+  make         text NOT NULL DEFAULT '',
+  model        text NOT NULL DEFAULT '',
+  serial_imei  text NOT NULL DEFAULT '',
+  seal_no      text NOT NULL DEFAULT '',
+  description  text NOT NULL DEFAULT '',
+  exhibit_id   uuid UNIQUE REFERENCES exhibits(id),
+  UNIQUE (request_id, item_no)
+);
+
+-- =====================================================================
 -- Functions & triggers
 -- =====================================================================
 
@@ -411,6 +467,38 @@ BEGIN
 END $$;
 CREATE TRIGGER cases_gate BEFORE UPDATE ON cases FOR EACH ROW EXECUTE FUNCTION gate_case_status();
 
+-- Request numbers: REQ-<year>-NNNN
+CREATE FUNCTION next_request_number() RETURNS text LANGUAGE sql AS $$
+  SELECT 'REQ-' || to_char(now() AT TIME ZONE 'UTC', 'YYYY') || '-' || lpad(nextval('cims.request_number_seq')::text, 4, '0');
+$$;
+
+-- Request lifecycle: submitted -> triaged -> accepted/rejected -> converted.
+-- Rejected and converted are terminal; a converted request must name its case.
+CREATE FUNCTION gate_request_status() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.updated_at := now();
+  IF OLD.case_id IS NOT NULL AND NEW.case_id IS DISTINCT FROM OLD.case_id THEN
+    RAISE EXCEPTION 'REQUEST_STATE: % is already linked to a case', OLD.request_number USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.status = OLD.status THEN RETURN NEW; END IF;
+  IF OLD.status IN ('rejected','converted') THEN
+    RAISE EXCEPTION 'REQUEST_CLOSED: % is already %', OLD.request_number, OLD.status USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.status = 'submitted' OR (NEW.status = 'triaged' AND OLD.status <> 'submitted') THEN
+    RAISE EXCEPTION 'REQUEST_STATE: % cannot move from % back to %', OLD.request_number, OLD.status, NEW.status USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.status = 'rejected' AND coalesce(btrim(NEW.decision_reason), '') = '' THEN
+    RAISE EXCEPTION 'REQUEST_STATE: a reason is required to reject %', OLD.request_number USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.status = 'converted' AND NEW.case_id IS NULL THEN
+    RAISE EXCEPTION 'REQUEST_STATE: % cannot be marked converted without a case', OLD.request_number USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER sr_gate BEFORE UPDATE ON service_requests FOR EACH ROW EXECUTE FUNCTION gate_request_status();
+CREATE TRIGGER sr_no_delete BEFORE DELETE ON service_requests FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
+CREATE TRIGGER ri_no_delete BEFORE DELETE ON request_items    FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
+
 -- Pin search_path on every function so gates resolve identically for any caller
 DO $$
 DECLARE f record;
@@ -428,7 +516,7 @@ GRANT USAGE ON SCHEMA cims TO cims_app;
 GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA cims TO cims_app;
 GRANT SELECT ON coc_verification TO cims_app;
 GRANT UPDATE ON cases, case_assignments, exhibits, lab_equipment, certifications,
-                peer_reviews, nonconforming_work, users TO cims_app;
+                peer_reviews, nonconforming_work, users, service_requests, request_items TO cims_app;
 GRANT DELETE ON case_entities TO cims_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA cims TO cims_app;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA cims TO cims_app;

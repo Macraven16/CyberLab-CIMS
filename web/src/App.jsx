@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate } from 'react-router-dom'
-import { Gauge, FolderKanban, Archive, Link2, Microscope, BadgeCheck, ScrollText, LogOut, FlaskConical, ShieldOff, Briefcase, FileBarChart } from 'lucide-react'
+import { Gauge, FolderKanban, Archive, Link2, Microscope, BadgeCheck, ScrollText, LogOut, FlaskConical, ShieldOff, Briefcase, FileBarChart, Inbox } from 'lucide-react'
 import { api, getSession, setSession } from './lib/api'
 import { Toaster } from './components/ui'
 import Login from './pages/Login'
@@ -13,12 +13,13 @@ import Forensics from './pages/Forensics'
 import Quality from './pages/Quality'
 import Audit from './pages/Audit'
 import Reports from './pages/Reports'
+import Requests, { RequestDetail } from './pages/Requests'
 import { BrandProvider, Emblem, useBrand } from './components/Brand'
 
 const AuthCtx = createContext(null)
 export const useAuth = () => useContext(AuthCtx)
 
-const ICONS = { command: Gauge, cases: FolderKanban, evidence: Archive, custody: Link2, forensics: Microscope, quality: BadgeCheck, audit: ScrollText }
+const ICONS = { command: Gauge, requests: Inbox, cases: FolderKanban, evidence: Archive, custody: Link2, forensics: Microscope, quality: BadgeCheck, audit: ScrollText }
 
 function RoleSwitcher() {
   const { config, user, login } = useAuth()
@@ -76,7 +77,7 @@ function Shell({ children }) {
                 <Briefcase className="h-4 w-4" />My Assigned Cases
               </NavLink>
             )}
-            <NavLink to="/reports" className={navCls}><FileBarChart className="h-4 w-4" />Reports</NavLink>
+            {user.role !== 'REQUESTER' && <NavLink to="/reports" className={navCls}><FileBarChart className="h-4 w-4" />Reports</NavLink>}
           </nav>
           <div className="mt-auto hidden border-t border-navy-800 p-4 md:block">
             <div className="text-sm font-medium text-white">{user.full_name}</div>
@@ -107,7 +108,7 @@ function Guard({ module, children }) {
   const ok = user.modules.some((m) => m.key === module)
   useEffect(() => {
     // Exercise the server-side check too, so a blocked URL visit is audited (TC-02)
-    if (!ok) api.get(`/api/${module === 'forensics' ? 'forensics/files' : module === 'audit' ? 'audit/log' : module === 'quality' ? 'quality/certifications' : module === 'command' ? 'command/summary' : 'cases'}`).catch(() => {})
+    if (!ok) api.get(`/api/${module === 'forensics' ? 'forensics/files' : module === 'audit' ? 'audit/log' : module === 'quality' ? 'quality/certifications' : module === 'command' ? 'command/summary' : module === 'requests' ? 'requests' : 'cases'}`).catch(() => {})
   }, [ok, module])
   return ok ? children : <Forbidden module={module} />
 }
@@ -164,6 +165,8 @@ function KeyedRoutes() {
       <Route path="/forensics" element={<Guard module="forensics"><Forensics /></Guard>} />
       <Route path="/quality" element={<Guard module="quality"><Quality /></Guard>} />
       <Route path="/audit" element={<Guard module="audit"><Audit /></Guard>} />
+      <Route path="/requests" element={<Guard module="requests"><Requests /></Guard>} />
+      <Route path="/requests/:id" element={<Guard module="requests"><RequestDetail /></Guard>} />
       <Route path="/reports" element={<Reports />} />
       <Route path="*" element={<Home />} />
     </Routes>
