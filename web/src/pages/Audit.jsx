@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { useSearchParams } from 'react-router-dom'
+import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { ShieldCheck, DatabaseZap, Lock } from 'lucide-react'
 import { api, qs } from '../lib/api'
 import { utc, titleCase } from '../lib/fmt'
@@ -100,16 +101,29 @@ function Analytics() {
   const { data, error } = useApi(() => api.get('/api/analytics'), [])
   if (error) return <ErrorBanner error={error} />
   if (!data) return <Spinner />
+  const ax = { tick: { fontSize: 11 }, tickLine: false }
   return (
     <div className="grid gap-5 lg:grid-cols-2">
-      <Card title={`Case turnaround (days) · avg ${data.avg_turnaround_days ?? '—'}`}>
-        <div className="h-64"><ResponsiveContainer><BarChart data={data.turnaround}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="case_number" tick={{ fontSize: 10 }} /><YAxis tick={{ fontSize: 11 }} /><Tooltip /><Bar dataKey="days" fill="#0284c7" radius={[4, 4, 0, 0]} /></BarChart></ResponsiveContainer></div>
+      <Card title="Cases received vs finished — last 12 months" className="lg:col-span-2">
+        <div className="h-64"><ResponsiveContainer><BarChart data={data.monthly}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="label" {...ax} /><YAxis allowDecimals={false} {...ax} /><Tooltip /><Legend wrapperStyle={{ fontSize: 12 }} />
+          <Bar dataKey="received" name="Received" fill="#1f4380" radius={[3, 3, 0, 0]} /><Bar dataKey="finished" name="Finished" fill="#c9a227" radius={[3, 3, 0, 0]} /><Bar dataKey="exhibits" name="Exhibits received" fill="#94a3b8" radius={[3, 3, 0, 0]} /></BarChart></ResponsiveContainer></div>
+      </Card>
+      <Card title={`Average turnaround by month (days) · overall ${data.avg_turnaround_days ?? '—'}`}>
+        <div className="h-64"><ResponsiveContainer><LineChart data={data.monthly}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="label" {...ax} /><YAxis {...ax} unit="d" /><Tooltip /><Line type="monotone" dataKey="avg_days" name="avg days" stroke="#059669" strokeWidth={2} dot={{ r: 3 }} connectNulls /></LineChart></ResponsiveContainer></div>
+      </Card>
+      <Card title="Cases and turnaround by discipline">
+        <div className="h-64"><ResponsiveContainer><BarChart data={data.by_discipline}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="discipline" {...ax} /><YAxis yAxisId="n" allowDecimals={false} {...ax} /><YAxis yAxisId="d" orientation="right" {...ax} unit="d" /><Tooltip /><Legend wrapperStyle={{ fontSize: 12 }} />
+          <Bar yAxisId="n" dataKey="cases" name="cases" fill="#1f4380" radius={[3, 3, 0, 0]} /><Bar yAxisId="d" dataKey="avg_days" name="avg turnaround (days)" fill="#c9a227" radius={[3, 3, 0, 0]} /></BarChart></ResponsiveContainer></div>
       </Card>
       <Card title="Device category breakdown">
-        <div className="h-64"><ResponsiveContainer><BarChart data={data.devices} layout="vertical" margin={{ left: 20 }}><CartesianGrid strokeDasharray="3 3" horizontal={false} /><XAxis type="number" allowDecimals={false} tick={{ fontSize: 11 }} /><YAxis type="category" dataKey="category" tick={{ fontSize: 11 }} width={80} /><Tooltip /><Bar dataKey="n" name="exhibits" radius={[0, 4, 4, 0]}>{data.devices.map((_, i) => <Cell key={i} fill={PALETTE[i % PALETTE.length]} />)}</Bar></BarChart></ResponsiveContainer></div>
+        <div className="h-64"><ResponsiveContainer><BarChart data={data.devices} layout="vertical" margin={{ left: 20 }}><CartesianGrid strokeDasharray="3 3" horizontal={false} /><XAxis type="number" allowDecimals={false} {...ax} /><YAxis type="category" dataKey="category" {...ax} width={90} /><Tooltip /><Bar dataKey="n" name="exhibits" radius={[0, 4, 4, 0]}>{data.devices.map((_, i) => <Cell key={i} fill={PALETTE[i % PALETTE.length]} />)}</Bar></BarChart></ResponsiveContainer></div>
       </Card>
-      <Card title="Examiner workload (logged hours / active cases)" className="lg:col-span-2">
-        <div className="h-64"><ResponsiveContainer><BarChart data={data.workload}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="badge_number" tick={{ fontSize: 11 }} /><YAxis yAxisId="h" tick={{ fontSize: 11 }} /><YAxis yAxisId="c" orientation="right" allowDecimals={false} tick={{ fontSize: 11 }} /><Tooltip /><Bar yAxisId="h" dataKey="hours" name="hours logged" fill="#7c3aed" radius={[4, 4, 0, 0]} /><Bar yAxisId="c" dataKey="active_cases" name="active cases" fill="#059669" radius={[4, 4, 0, 0]} /></BarChart></ResponsiveContainer></div>
+      <Card title="Requesting agencies (cases)">
+        <div className="h-64"><ResponsiveContainer><BarChart data={data.agencies} layout="vertical" margin={{ left: 40 }}><CartesianGrid strokeDasharray="3 3" horizontal={false} /><XAxis type="number" allowDecimals={false} {...ax} /><YAxis type="category" dataKey="agency" tick={{ fontSize: 10 }} width={150} /><Tooltip /><Bar dataKey="n" name="cases" fill="#1f4380" radius={[0, 4, 4, 0]} /></BarChart></ResponsiveContainer></div>
+      </Card>
+      <Card title="Examiner workload (hours all-time / last 30 days / active cases)" className="lg:col-span-2">
+        <div className="h-64"><ResponsiveContainer><BarChart data={data.workload}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="badge_number" {...ax} /><YAxis yAxisId="h" {...ax} /><YAxis yAxisId="c" orientation="right" allowDecimals={false} {...ax} /><Tooltip /><Legend wrapperStyle={{ fontSize: 12 }} />
+          <Bar yAxisId="h" dataKey="hours" name="hours logged" fill="#7c3aed" radius={[4, 4, 0, 0]} /><Bar yAxisId="h" dataKey="hours_30d" name="hours · last 30 days" fill="#0891b2" radius={[4, 4, 0, 0]} /><Bar yAxisId="c" dataKey="active_cases" name="active cases" fill="#059669" radius={[4, 4, 0, 0]} /></BarChart></ResponsiveContainer></div>
       </Card>
     </div>
   )
@@ -118,7 +132,10 @@ function Analytics() {
 export default function Audit() {
   const { user } = useAuth()
   const canAudit = user.perms.includes('audit.read')
-  const [tab, setTab] = useState(canAudit ? 'log' : 'analytics')
+  const [params, setParams] = useSearchParams()
+  const tabKeys = canAudit ? ['log', 'trail', 'integrity', 'analytics'] : ['analytics']
+  const tab = tabKeys.includes(params.get('tab')) ? params.get('tab') : tabKeys[0]
+  const setTab = (t) => setParams({ tab: t }, { replace: true })
   const tabs = [...(canAudit ? [['log', 'Audit log'], ['trail', 'Work-log trail'], ['integrity', 'Hash-chain verification']] : []), ['analytics', 'Analytics']]
   return (
     <div>

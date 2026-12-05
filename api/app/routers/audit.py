@@ -45,17 +45,49 @@ def analytics(user: dict = Depends(require("analytics.read"))):
         turnaround = cur.fetchall()
         cur.execute("SELECT category, count(*)::int AS n FROM exhibits GROUP BY category ORDER BY n DESC")
         devices = cur.fetchall()
+        # hours and active cases computed separately (joining both multiplies the rows)
         cur.execute("""SELECT u.full_name, u.badge_number,
-                              coalesce(sum(w.hours), 0)::float AS hours,
-                              count(DISTINCT a.case_id) FILTER (WHERE a.ended_at IS NULL)::int AS active_cases
-                       FROM users u LEFT JOIN officer_work_logs w ON w.user_id = u.id
-                       LEFT JOIN case_assignments a ON a.user_id = u.id
-                       WHERE u.role IN ('DES','DEFR') GROUP BY u.id ORDER BY u.badge_number""")
+                              coalesce((SELECT sum(w.hours) FROM officer_work_logs w WHERE w.user_id = u.id), 0)::float AS hours,
+                              coalesce((SELECT sum(w.hours) FROM officer_work_logs w WHERE w.user_id = u.id
+                                         AND w.created_at > now() - interval '30 days'), 0)::float AS hours_30d,
+                              (SELECT count(DISTINCT a.case_id) FROM case_assignments a JOIN cases c ON c.id = a.case_id
+                                WHERE a.user_id = u.id AND a.ended_at IS NULL
+                                  AND c.status NOT IN ('Completed','Released'))::int AS active_cases
+                       FROM users u WHERE u.role IN ('DES','DEFR') AND u.active ORDER BY u.badge_number""")
         workload = cur.fetchall()
         cur.execute("SELECT status::text AS status, count(*)::int AS n FROM cases GROUP BY status")
         status = cur.fetchall()
+        # 12-month throughput: cases received vs finished, and average turnaround of the cases finished that month
+        cur.execute("""WITH m AS (SELECT generate_series(date_trunc('month', now()) - interval '11 months',
+                                                         date_trunc('month', now()), interval '1 month') AS month)
+                       SELECT to_char(m.month, 'Mon YY') AS label, m.month,
+                              (SELECT count(*) FROM cases c WHERE date_trunc('month', c.created_at) = m.month)::int AS received,
+                              (SELECT count(*) FROM cases c WHERE date_trunc('month', c.closed_at) = m.month)::int AS finished,
+                              (SELECT round(avg(extract(epoch FROM (c.closed_at - c.created_at)) / 86400.0)::numeric, 1)
+                                 FROM cases c WHERE date_trunc('month', c.closed_at) = m.month)::float AS avg_days,
+                              (SELECT count(*) FROM exhibits e WHERE date_trunc('month', e.created_at) = m.month)::int AS exhibits
+                       FROM m ORDER BY m.month""")
+        monthly = cur.fetchall()
+        cur.execute("""SELECT discipline::text AS discipline, count(*)::int AS cases,
+                              round(avg(extract(epoch FROM (closed_at - created_at)) / 86400.0)
+                                    FILTER (WHERE closed_at IS NOT NULL)::numeric, 1)::float AS avg_days
+                       FROM cases GROUP BY discipline ORDER BY cases DESC""")
+        by_discipline = cur.fetchall()
+        cur.execute("""SELECT requesting_agency AS agency, count(*)::int AS n FROM cases
+                       GROUP BY requesting_agency ORDER BY n DESC LIMIT 8""")
+        agencies = cur.fetchall()
+        cur.execute("""SELECT
+                         (SELECT count(*) FROM cases)::int AS cases,
+                         (SELECT count(*) FROM cases WHERE closed_at > now() - interval '365 days')::int AS finished_12m,
+                         (SELECT count(*) FROM exhibits)::int AS exhibits,
+                         (SELECT count(*) FROM chain_of_custody)::int AS custody_events,
+                         (SELECT coalesce(sum(hours), 0) FROM officer_work_logs)::float AS hours,
+                         (SELECT count(*) FROM court_reports WHERE status = 'issued')::int AS court_reports,
+                         (SELECT count(*) FROM evidence_files WHERE content_type LIKE 'image/%%')::int AS images""")
+        totals = cur.fetchone()
     avg = round(sum(t["days"] for t in turnaround) / len(turnaround), 1) if turnaround else None
-    return {"turnaround": turnaround, "avg_turnaround_days": avg, "devices": devices, "workload": workload, "status": status}
+    return {"turnaround": turnaround, "avg_turnaround_days": avg, "devices": devices, "workload": workload, "status": status,
+            "monthly": monthly, "by_discipline": by_discipline, "agencies": agencies, "totals": totals}
 
 
 # ---------------------------------------------------------------------------

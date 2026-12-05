@@ -236,7 +236,7 @@ def custody_timeline(exhibit_id: str, user: dict = Depends(require("custody.read
         cur.execute(COC_SQL + " WHERE v.exhibit_id = %s ORDER BY v.id", (exhibit_id,))
         events = cur.fetchall()
     verified = all(e["link_ok"] and e["hash_ok"] for e in events)
-    ex.pop("intake_photo_uri", None)
+    ex["has_photo"] = bool(ex.pop("intake_photo_uri", None))
     return {"exhibit": ex, "events": events, "verified": verified,
             "broken_rows": [e["id"] for e in events if not (e["link_ok"] and e["hash_ok"])]}
 

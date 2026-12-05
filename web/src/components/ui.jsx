@@ -94,6 +94,7 @@ const GATE_LABEL = {
   ISO17025_7_10: 'ISO/IEC 17025 Clauses 7.9–7.11 — Nonconforming work',
   ISO17025_IMPARTIALITY: 'ISO/IEC 17025 — Impartiality',
   CASE_LOCKED: 'Case locked',
+  TEAM: 'Case team rule',
   REVIEW_INCOMPLETE: 'Peer review incomplete',
   REVIEW_LOCKED: 'Two-stage review lock',
   FORBIDDEN: 'Access denied (RBAC)',
@@ -142,6 +143,17 @@ export function useApi(fn, deps = []) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps)
   useEffect(() => { reload() }, [reload])
+  // Live updates: when the shell detects a change anywhere in the lab (see LiveProvider), refetch quietly —
+  // no spinner, and keep showing the current data if the refresh fails.
+  useEffect(() => {
+    const onChange = () => {
+      const mine = ++seq.current
+      fn().then((data) => { if (mine === seq.current) set({ data, error: null, loading: false, key }) }, () => {})
+    }
+    window.addEventListener('cims:changed', onChange)
+    return () => window.removeEventListener('cims:changed', onChange)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps)
   const stale = state.key !== key
   return { data: stale ? null : state.data, error: stale ? null : state.error, loading: stale || state.loading, reload }
 }

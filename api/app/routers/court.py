@@ -46,10 +46,10 @@ def _pin_ok(cur, user, pin) -> bool:
     return bool(pin and row and verify_secret(pin, row["pin_hash"]))
 
 
-def _event(cur, report_id, user, action, comment="", pin=False, sha=None):
-    cur.execute("""INSERT INTO court_report_events (report_id, action, user_id, badge_number, role, pin_verified, comment, pdf_sha256)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
-                (report_id, action, user["id"], user["badge_number"], user["role"], pin, comment, sha))
+def _event(cur, report_id, user, action, comment="", pin=False, sha=None, at=None):
+    cur.execute("""INSERT INTO court_report_events (report_id, action, user_id, badge_number, role, pin_verified, comment, pdf_sha256, at)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,coalesce(%s, now()))""",
+                (report_id, action, user["id"], user["badge_number"], user["role"], pin, comment, sha, at))
 
 
 def _load(cur, user, report_id) -> dict:
@@ -289,12 +289,13 @@ def return_to_draft(report_id: str, body: PinIn, user: dict = Depends(require("c
     return {"ok": True}
 
 
-def issue_report(cur, user: dict, report_id: str) -> dict:
-    """Freeze facts, render the final PDF, store it and record its SHA-256. Shared with the seed script."""
+def issue_report(cur, user: dict, report_id: str, at=None) -> dict:
+    """Freeze facts, render the final PDF, store it and record its SHA-256. Shared with the seed script
+    (which passes `at` to back-date historic reports)."""
     cur.execute(REPORT_SQL + " WHERE r.id = %s", (report_id,))
     r = cur.fetchone()
     facts = court.gather_facts(cur, r["case_id"], r["author_id"])
-    cur.execute("SELECT now() AS t")
+    cur.execute("SELECT coalesce(%s, now()) AS t", (at,))
     issued_at = cur.fetchone()["t"]
     r.update({"issuer_name": user["full_name"], "issuer_badge": user["badge_number"], "issued_at": issued_at,
               "pdf_sha256_prev": bool(r["supersedes_id"])})
@@ -307,7 +308,7 @@ def issue_report(cur, user: dict, report_id: str) -> dict:
                           pdf_sha256 = %s, pdf_size = %s, storage_uri = %s WHERE id = %s""",
                 (user["id"], issued_at, Jsonb(json.loads(json.dumps(facts, default=str))), stored["sha256"],
                  stored["size_bytes"], stored["storage_uri"], report_id))
-    _event(cur, report_id, user, "issued", "Authorised and issued", pin=True, sha=stored["sha256"])
+    _event(cur, report_id, user, "issued", "Authorised and issued", pin=True, sha=stored["sha256"], at=at)
     if r["supersedes_id"]:
         cur.execute("UPDATE court_reports SET status = 'superseded' WHERE id = %s AND status = 'issued'", (r["supersedes_id"],))
         _event(cur, r["supersedes_id"], user, "superseded", f"Superseded by version {r['version']}: {r['amendment_reason']}")

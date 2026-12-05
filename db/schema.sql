@@ -183,9 +183,12 @@ CREATE TABLE evidence_files (
   storage_backend  text NOT NULL,
   storage_uri      text NOT NULL,
   notes            text NOT NULL DEFAULT '',
+  content_type     text NOT NULL DEFAULT 'application/octet-stream',
+  source           text NOT NULL DEFAULT '',   -- e.g. 'Cellebrite UFED', 'Scene photograph'
   uploaded_by      uuid NOT NULL REFERENCES users(id),
   uploaded_at      timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX evf_case_idx ON evidence_files(case_id, uploaded_at DESC);
 
 -- 11. peer_reviews (two-stage Technical + Administrative) -----------------
 CREATE TABLE peer_reviews (
@@ -559,6 +562,62 @@ CREATE TRIGGER ri_no_delete BEFORE DELETE ON request_items    FOR EACH ROW EXECU
 CREATE TRIGGER cre_no_update   BEFORE UPDATE OR DELETE ON court_report_events FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
 CREATE TRIGGER cre_no_truncate BEFORE TRUNCATE         ON court_report_events FOR EACH STATEMENT EXECUTE FUNCTION forbid_mutation();
 
+-- 18. exhibit_tasks (dividing the work on a case between its officers) ----
+CREATE TABLE exhibit_tasks (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  case_id       uuid NOT NULL REFERENCES cases(id),
+  exhibit_id    uuid REFERENCES exhibits(id),
+  assigned_to   uuid NOT NULL REFERENCES users(id),
+  title         text NOT NULL CHECK (length(btrim(title)) >= 3),
+  status        text NOT NULL DEFAULT 'todo' CHECK (status IN ('todo','in_progress','blocked','done')),
+  note          text NOT NULL DEFAULT '',
+  created_by    uuid NOT NULL REFERENCES users(id),
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  updated_at    timestamptz NOT NULL DEFAULT now(),
+  completed_at  timestamptz
+);
+CREATE INDEX et_case_idx ON exhibit_tasks(case_id, created_at);
+
+-- 19. case_messages (APPEND-ONLY team thread: notes, handovers, @mentions) --
+CREATE TABLE case_messages (
+  id            bigserial PRIMARY KEY,
+  case_id       uuid NOT NULL REFERENCES cases(id),
+  user_id       uuid NOT NULL REFERENCES users(id),
+  badge_number  text NOT NULL,
+  kind          text NOT NULL DEFAULT 'note' CHECK (kind IN ('note','handover','question')),
+  body          text NOT NULL CHECK (length(btrim(body)) >= 2),
+  mentions      uuid[] NOT NULL DEFAULT '{}',
+  exhibit_id    uuid REFERENCES exhibits(id),
+  created_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX cm_case_idx ON case_messages(case_id, id);
+CREATE TRIGGER cm_no_update   BEFORE UPDATE OR DELETE ON case_messages FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
+CREATE TRIGGER cm_no_truncate BEFORE TRUNCATE         ON case_messages FOR EACH STATEMENT EXECUTE FUNCTION forbid_mutation();
+
+-- A task can only go to an officer currently on the case; examination work still needs competence (Clause 6.2)
+CREATE FUNCTION gate_exhibit_task() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE c record; u record;
+BEGIN
+  SELECT status, discipline, case_number INTO c FROM cims.cases WHERE id = NEW.case_id;
+  IF TG_OP = 'INSERT' OR NEW.assigned_to IS DISTINCT FROM OLD.assigned_to THEN
+    IF NOT EXISTS (SELECT 1 FROM cims.case_assignments WHERE case_id = NEW.case_id AND user_id = NEW.assigned_to AND ended_at IS NULL) THEN
+      SELECT full_name INTO u FROM cims.users WHERE id = NEW.assigned_to;
+      RAISE EXCEPTION 'TEAM: % is not on the % case team — add them as an officer first', u.full_name, c.case_number
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  IF NEW.exhibit_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM cims.exhibits WHERE id = NEW.exhibit_id AND case_id = NEW.case_id) THEN
+    RAISE EXCEPTION 'TEAM: that exhibit does not belong to %', c.case_number USING ERRCODE = 'check_violation';
+  END IF;
+  IF c.status IN ('Completed','Released') AND (TG_OP = 'INSERT' OR NEW.status IS DISTINCT FROM OLD.status) THEN
+    RAISE EXCEPTION 'CASE_LOCKED: % is %; its task board is closed', c.case_number, c.status USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.updated_at := now();
+  NEW.completed_at := CASE WHEN NEW.status = 'done' THEN coalesce(NEW.completed_at, now()) ELSE NULL END;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER et_gate BEFORE INSERT OR UPDATE ON exhibit_tasks FOR EACH ROW EXECUTE FUNCTION gate_exhibit_task();
+
 -- Court reports: lifecycle + ISO gates -----------------------------------
 CREATE FUNCTION gate_court_report() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE c record; u record; n int; bad_chains int;
@@ -667,12 +726,12 @@ GRANT USAGE ON SCHEMA cims TO cims_app;
 GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA cims TO cims_app;
 GRANT SELECT ON coc_verification TO cims_app;
 GRANT UPDATE ON cases, case_assignments, exhibits, lab_equipment, certifications,
-                peer_reviews, nonconforming_work, users, service_requests, request_items, court_reports TO cims_app;
+                peer_reviews, nonconforming_work, users, service_requests, request_items, court_reports, exhibit_tasks TO cims_app;
 GRANT DELETE ON case_entities TO cims_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA cims TO cims_app;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA cims TO cims_app;
 
 -- Explicitly revoke mutation of the evidentiary record (TC-06)
-REVOKE UPDATE, DELETE, TRUNCATE ON chain_of_custody, officer_work_logs, audit_log, evidence_files, court_report_events FROM cims_app;
+REVOKE UPDATE, DELETE, TRUNCATE ON chain_of_custody, officer_work_logs, audit_log, evidence_files, court_report_events, case_messages FROM cims_app;
 REVOKE DELETE, TRUNCATE ON court_reports FROM cims_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON chain_of_custody, officer_work_logs, audit_log, evidence_files, court_report_events FROM PUBLIC;

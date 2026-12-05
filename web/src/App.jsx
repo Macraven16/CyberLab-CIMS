@@ -17,6 +17,7 @@ import { CourtRegister, CourtWorkspace } from './pages/CourtReports'
 import Verify from './pages/Verify'
 import Requests, { RequestDetail } from './pages/Requests'
 import { BrandProvider, Emblem, useBrand } from './components/Brand'
+import { LiveBadge, useLive } from './components/Live'
 
 const AuthCtx = createContext(null)
 export const useAuth = () => useContext(AuthCtx)
@@ -53,6 +54,7 @@ function Shell({ children }) {
   const { user, logout } = useAuth()
   const brand = useBrand()
   const { pathname } = useLocation()
+  const live = useLive()
   useEffect(() => { document.getElementById('main-scroll')?.scrollTo(0, 0) }, [pathname])
   // Desktop: the window itself never scrolls. The sidebar is a fixed full-height column and only
   // <main> scrolls, so the logo, navigation and signed-in officer/Sign out stay in place.
@@ -86,6 +88,7 @@ function Shell({ children }) {
             {user.role !== 'REQUESTER' && <NavLink to="/reports" className={navCls}><FileBarChart className="h-4 w-4" />Reports</NavLink>}
           </nav>
           <div className="mt-auto hidden border-t border-navy-800 p-4 md:block">
+            <div className="mb-3"><LiveBadge live={live} /></div>
             <div className="text-sm font-medium text-white">{user.full_name}</div>
             <div className="text-xs text-slate-400">{user.role_label}</div>
             <div className="mt-0.5 font-mono text-xs text-gold-300">{user.badge_number}</div>

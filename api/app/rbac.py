@@ -31,7 +31,7 @@ PERMS: dict[str, set[str]] = {
         "exhibits.read", "custody.read", "custody.write", "users.read",
     },
     "DES": {
-        "cases.read_assigned", "worklog.read", "worklog.create", "entities.write",
+        "cases.read_assigned", "cases.create", "worklog.read", "worklog.create", "entities.write",
         "exhibits.read", "custody.read", "custody.write",
         "forensics.read", "forensics.write", "quality.read", "review.submit", "ncw.create", "users.read",
         "court.read", "court.draft", "court.review",

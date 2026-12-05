@@ -3,7 +3,46 @@ import { Link } from 'react-router-dom'
 import { AlertTriangle, CheckCircle2, Clock, Hourglass, ClipboardCheck, Wrench, Lock, RefreshCw, UserCog } from 'lucide-react'
 import { api } from '../lib/api'
 import { ago, utc, titleCase } from '../lib/fmt'
+import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { Badge, Button, Card, ErrorBanner, Field, Modal, PageHeader, Spinner, StatusBadge, toast, useApi } from '../components/ui'
+
+function Throughput() {
+  const { data } = useApi(() => api.get('/api/analytics'), [])
+  if (!data) return null
+  const t = data.totals
+  const stats = [['Cases on record', t.cases], ['Finished · last 12 months', t.finished_12m], ['Exhibits handled', t.exhibits],
+    ['Custody events', t.custody_events], ['Examiner hours logged', Math.round(t.hours).toLocaleString()], ['Court reports issued', t.court_reports],
+    ['Images on file', t.images], ['Avg turnaround', data.avg_turnaround_days != null ? `${data.avg_turnaround_days} d` : '—']]
+  return (
+    <Card className="mt-5" title="Laboratory throughput — last 12 months" actions={<Link to="/audit?tab=analytics" className="text-xs font-medium text-sky-700 hover:underline">Full analytics →</Link>}>
+      <div className="grid gap-5 lg:grid-cols-[1fr_260px]">
+        <div className="h-64">
+          <ResponsiveContainer>
+            <ComposedChart data={data.monthly} margin={{ top: 4, right: 8, left: -12, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+              <XAxis dataKey="label" tick={{ fontSize: 11 }} tickLine={false} />
+              <YAxis yAxisId="n" allowDecimals={false} tick={{ fontSize: 11 }} tickLine={false} axisLine={false} />
+              <YAxis yAxisId="d" orientation="right" tick={{ fontSize: 11 }} tickLine={false} axisLine={false} unit="d" />
+              <Tooltip />
+              <Legend wrapperStyle={{ fontSize: 12 }} />
+              <Bar yAxisId="n" dataKey="received" name="Cases received" fill="#1f4380" radius={[3, 3, 0, 0]} />
+              <Bar yAxisId="n" dataKey="finished" name="Cases finished" fill="#c9a227" radius={[3, 3, 0, 0]} />
+              <Line yAxisId="d" type="monotone" dataKey="avg_days" name="Avg turnaround (days)" stroke="#059669" strokeWidth={2} dot={{ r: 3 }} connectNulls />
+            </ComposedChart>
+          </ResponsiveContainer>
+        </div>
+        <dl className="grid grid-cols-2 gap-2 self-start">
+          {stats.map(([l, v]) => (
+            <div key={l} className="rounded-lg bg-slate-50 px-3 py-2">
+              <dt className="text-[11px] leading-tight text-slate-500">{l}</dt>
+              <dd className="text-lg font-semibold tabular-nums text-navy-900">{v}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </Card>
+  )
+}
 
 function Kpi({ icon: Icon, label, value, tone, sub, to }) {
   const c = { emerald: 'text-emerald-600 bg-emerald-50', sky: 'text-sky-600 bg-sky-50', amber: 'text-amber-600 bg-amber-50', violet: 'text-violet-600 bg-violet-50', rose: 'text-rose-600 bg-rose-50', slate: 'text-slate-600 bg-slate-100' }[tone]
@@ -90,6 +129,8 @@ export default function CommandCentre() {
         <Kpi to="/quality?tab=equipment" icon={Wrench} label="Calibrations" value={k.ExpiringCalibrations} tone={k.ExpiredCalibrations ? 'rose' : 'amber'} sub={`${k.ExpiredCalibrations} expired · due ≤ 30 days`} />
         <Kpi to="/forensics?tab=queue" icon={Lock} label="Reprocessing queue" value={k.ReprocessingQueue} tone="slate" sub="Encrypted / locked devices" />
       </div>
+
+      <Throughput />
 
       {data.stale_cases.length > 0 && (
         <div className="mt-5 rounded-xl border border-amber-300 bg-amber-50 p-4">

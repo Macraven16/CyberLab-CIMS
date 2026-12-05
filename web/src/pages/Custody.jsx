@@ -5,6 +5,7 @@ import { api, qs } from '../lib/api'
 import { utc, titleCase } from '../lib/fmt'
 import { useAuth } from '../App'
 import { Badge, Button, Card, Empty, ErrorBanner, Field, Modal, PageHeader, Spinner, toast, useApi } from '../components/ui'
+import { AuthImage, CaseGallery } from '../components/Gallery'
 import { ScannerModal } from '../components/Labels'
 
 function IntegrityBanner({ verified, rows, broken }) {
@@ -155,7 +156,8 @@ export default function Custody() {
     <div>
       {header}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div>
+        {ex.has_photo && <AuthImage src={`/api/exhibits/${ex.id}/photo`} alt={ex.exhibit_number} className="h-24 w-32 shrink-0 rounded-lg border border-slate-200 object-cover" />}
+        <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2"><span className="font-mono text-lg font-semibold">{ex.exhibit_number}</span><Badge tone={ex.status === 'in_vault' ? 'emerald' : ex.status === 'checked_out' ? 'amber' : 'slate'}>{titleCase(ex.status)}</Badge>{!ex.seal_intact && <Badge tone="rose">seal broken</Badge>}</div>
           <div className="text-sm text-slate-500">{titleCase(ex.category)} · {ex.make} {ex.model} · S/N {ex.serial_imei || '—'} · Seal {ex.tamper_seal_no || '—'}</div>
           <div className="text-sm text-slate-500">Case <span className="font-mono">{ex.case_number}</span> · {[ex.vault, ex.rack, ex.shelf, ex.locker].filter(Boolean).join(' / ')} · Holder: {ex.holder_name ? `${ex.holder_name} (${ex.holder_badge})` : '—'}</div>
@@ -194,6 +196,12 @@ export default function Custody() {
           })}
         </ol>
       </Card>
+      {ex.case_id && (
+        <Card className="mt-5" title={`Images of ${ex.exhibit_number}`}>
+          <CaseGallery caseId={ex.case_id} exhibitFilter={ex.id}
+            canAdd={['worklog.create', 'forensics.write', 'exhibits.write'].some((p) => user.perms.includes(p))} />
+        </Card>
+      )}
       {modal === 'handoff' && <HandoffModal open onClose={() => setModal(null)} data={data} onDone={reload} />}
       <VerifyAllModal open={modal === 'verify'} onClose={() => setModal(null)} />
     </div>

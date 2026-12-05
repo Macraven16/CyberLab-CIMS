@@ -7,6 +7,8 @@ import { useAuth } from '../App'
 import { Badge, Button, Card, Empty, ErrorBanner, Field, Modal, PageHeader, Spinner, StatusBadge, toast, useApi } from '../components/ui'
 import { ReassignModal } from './CommandCentre'
 import { openOrCreateCourtReport } from './CourtReports'
+import { AuthImage, CaseGallery } from '../components/Gallery'
+import { PresenceBar, TeamPanel, usePresence } from '../components/Team'
 
 const STATUSES = ['Intake', 'Queued', 'Pending Reprocessing', 'In Examination', 'Completed', 'Released']
 
@@ -136,6 +138,7 @@ export default function CaseDetail() {
   const [newStatus, setNewStatus] = useState('')
   const [ent, setEnt] = useState({ entity_type: 'suspect', value: '' })
   const [endFor, setEndFor] = useState(null)
+  const present = usePresence(id, canLogs)
 
   if (loading && !c) return <Spinner />
   if (error) return <ErrorBanner error={error} />
@@ -143,6 +146,7 @@ export default function CaseDetail() {
   const isAssigned = c.assignments.some((a) => !a.ended_at && String(a.user_id) === String(user.id))
   const canStatus = user.perms.includes('cases.status')
   const canLog = user.perms.includes('worklog.create') && (isAssigned || user.role === 'LAB_MANAGER')
+  const canImages = ['worklog.create', 'forensics.write', 'exhibits.write'].some((p) => user.perms.includes(p))
 
   const changeStatus = async () => {
     setStatusErr(null)
@@ -163,6 +167,8 @@ export default function CaseDetail() {
           {user.perms.includes('review.assign') && <Button variant="secondary" onClick={() => setModal('reviewer')}>Assign reviewer</Button>}
         </>} />
 
+      <PresenceBar present={present} />
+
       {canStatus && (
         <Card className="mb-5" title="Case status (Lab Manager)">
           <ErrorBanner error={statusErr} onClose={() => setStatusErr(null)} />
@@ -176,7 +182,11 @@ export default function CaseDetail() {
 
       <div className="grid gap-5 xl:grid-cols-3">
         <div className="space-y-5 xl:col-span-2">
+          {canLogs && <Card title="Case team — who is doing what"><TeamPanel c={c} /></Card>}
           {canLog && <Card title="Log work (Officer Workspace)"><WorkLogForm c={c} onSaved={refresh} /></Card>}
+          <Card title="Images & extraction screenshots">
+            <CaseGallery caseId={c.id} canAdd={canImages} />
+          </Card>
           {canLogs ? (
             <Card title={`Officer work-log trail (${logs?.length ?? 0})`}>
               {!logs?.length ? <Empty>No work logged yet.</Empty> : (
@@ -237,10 +247,16 @@ export default function CaseDetail() {
             {c.exhibits.length === 0 ? <div className="text-sm text-slate-400">No exhibits registered.</div> : (
               <ul className="divide-y divide-slate-100">
                 {c.exhibits.map((x) => (
-                  <li key={x.id} className="flex items-center justify-between py-1.5 text-sm">
-                    <Link to={`/custody/${x.id}`} className="font-mono text-xs text-sky-700 hover:underline">{x.exhibit_number}</Link>
-                    <span className="text-slate-500">{x.make} {x.model}</span>
-                    <div className="flex gap-1">{!x.seal_intact && <Badge tone="rose">seal broken</Badge>}<Badge>{titleCase(x.status)}</Badge></div>
+                  <li key={x.id} className="flex items-center gap-3 py-2 text-sm">
+                    <Link to={`/custody/${x.id}`} className="shrink-0">
+                      {x.has_photo ? <AuthImage src={`/api/exhibits/${x.id}/photo`} alt={x.exhibit_number} className="h-12 w-16 rounded border border-slate-200 object-cover" />
+                        : <div className="flex h-12 w-16 items-center justify-center rounded border border-dashed border-slate-200 text-[10px] text-slate-400">no photo</div>}
+                    </Link>
+                    <div className="min-w-0 flex-1">
+                      <Link to={`/custody/${x.id}`} className="font-mono text-xs text-sky-700 hover:underline">{x.exhibit_number}</Link>
+                      <div className="truncate text-slate-500">{x.make} {x.model}</div>
+                    </div>
+                    <div className="flex flex-col items-end gap-1">{!x.seal_intact && <Badge tone="rose">seal broken</Badge>}<Badge>{titleCase(x.status)}</Badge></div>
                   </li>
                 ))}
               </ul>

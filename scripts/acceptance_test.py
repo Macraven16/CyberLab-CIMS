@@ -20,6 +20,17 @@ PINS = {"MGR-001": "1001", "CUS-101": "1101", "DFR-201": "2201", "DES-301": "330
 results: list[tuple[str, bool, str]] = []
 
 
+
+# The hand-written scenario cases the test cases exercise (seed_local.CASES), by their original scenario number
+SCENARIO = {
+    "0001": "Business email compromise — port logistics supplier", "0002": "WhatsApp sextortion complaint — handset review",
+    "0003": "Ransomware intrusion — district hospital", "0004": "Online romance scam — seized laptop",
+    "0005": "Mobile-money SIM-swap syndicate", "0006": "Crypto investment fraud — seized laptop",
+    "0007": "Insider data theft — telecom employee", "0008": "Cyber-stalking — seized handset",
+    "0009": "Government website defacement", "0010": "Phishing kit hosting — reported domain",
+    "0011": "Cloud account takeover — SME payroll", "0012": "Narcotics communications — locked handsets",
+}
+
 def call(method, path, token=None, body=None, raw=False):
     req = urllib.request.Request(API + path, method=method)
     if token:
@@ -84,15 +95,20 @@ def main():
     ama, ama_u = login("des.ama@cyberlab.local")
     kwame, kwame_u = login("des.kwame@cyberlab.local")
     _, cases, _ = call("GET", "/api/cases", mgr)
-    by_num = {c["case_number"][-4:]: c for c in cases}
+    # Case numbers follow date of receipt (12 months of history), so address the scenario cases by title
+    by_title = {c["title"]: c for c in cases}
+    by_num = {k: by_title[t] for k, t in SCENARIO.items()}
     _, users, _ = call("GET", "/api/users", mgr)
     uid = {u["badge_number"]: u["id"] for u in users}
 
     print("\nTC-01 Manager status & roster visibility")
     s, cc, _ = call("GET", "/api/command/summary", mgr)
     k = cc["kpis"]
-    check("TC-01", s == 200 and (k["Finished"], k["Ongoing"], k["Pending"]) == (4, 5, 3),
-          f"Finished/Ongoing/Pending = {k['Finished']}/{k['Ongoing']}/{k['Pending']} (expect 4/5/3)")
+    grouped = {g: sum(n for st, n in cc["by_status"].items() if st in sts) for g, sts in
+               (("Finished", ("Completed", "Released")), ("Ongoing", ("In Examination", "Peer Review")),
+                ("Pending", ("Intake", "Queued", "Pending Reprocessing")))}
+    check("TC-01", s == 200 and all(k[g] == grouped[g] for g in grouped) and k["Finished"] >= 4 and k["Ongoing"] >= 5 and k["Pending"] >= 3,
+          f"Finished/Ongoing/Pending = {k['Finished']}/{k['Ongoing']}/{k['Pending']} (matches case statuses)")
     badges = {o["badge_number"]: o for o in cc["roster"]}
     check("TC-01", {"DFR-201", "DES-301", "DES-302"} <= set(badges) and all(o["latest_log"] for o in badges.values()),
           f"roster lists {sorted(badges)} each with latest work-log timestamp")
@@ -108,7 +124,7 @@ def main():
 
     print("\nTC-03 Officer work logging (des.ama)")
     _, mine, _ = call("GET", "/api/cases?mine=true", ama)
-    target = next(c for c in mine if c["case_number"].endswith("0005"))
+    target = next(c for c in mine if c["id"] == by_num["0005"]["id"])
     s, log, _ = call("POST", f"/api/cases/{target['id']}/worklogs", ama,
                      {"entry_type": "work_update", "hours": 2.5, "notes": "TC-03 acceptance: parsed Infinix SMS database."})
     check("TC-03", s == 201 and log["badge_number"] == "DES-301", f"HTTP {s}, stamped badge {log.get('badge_number')} at {log.get('created_at')}")
@@ -128,7 +144,7 @@ def main():
 
     print("\nTC-05 Dual-party CoC handoff & hash chain")
     _, exs, _ = call("GET", "/api/exhibits", cus)
-    ex = next(e for e in exs if e["status"] == "in_vault" and e["exhibit_number"].endswith("0007-E01"))
+    ex = next(e for e in exs if e["status"] == "in_vault" and e["exhibit_number"] == by_num["0007"]["case_number"] + "-E01")
     _, before, _ = call("GET", f"/api/exhibits/{ex['id']}/custody", cus)
     s, d, _ = call("POST", f"/api/exhibits/{ex['id']}/custody", cus,
                    {"action": "transfer", "to_user_id": uid["DES-301"], "releasing_pin": "0000", "receiving_pin": "3301", "scanned_code": ex["exhibit_number"]})
@@ -180,7 +196,7 @@ def main():
     check("TC-09", s == 200, f"after Lab Manager resolves NCW, closure allowed → HTTP {s}")
 
     print("\nTC-10 Court-ready PDF export")
-    e1 = next(e for e in exs if e["exhibit_number"].endswith("0001-E01"))
+    e1 = next(e for e in exs if e["exhibit_number"] == by_num["0001"]["case_number"] + "-E01")
     s, pdf, hdr = call("GET", f"/api/exhibits/{e1['id']}/custody.pdf", mgr, raw=True)
     _, tl, _ = call("GET", f"/api/exhibits/{e1['id']}/custody", mgr)
     check("TC-10", s == 200 and pdf[:4] == b"%PDF" and len(tl["events"]) >= 3,
@@ -298,6 +314,33 @@ def main():
     acts = [e["action"] for e in ev["events"]]
     check("TC-12", acts[:1] == ["amended"] and "issued" in acts and all(e["pin_verified"] for e in ev["events"] if e["action"] in ("submitted", "approved", "issued")),
           f"append-only signature trail: {acts}")
+
+    print("\nTC-13 Two officers on one case (team, work split, thread, presence)")
+    nana, nana_u = login("des.nana@cyberlab.local")
+    c8 = by_num["0008"]["id"]
+    s, d, _ = call("POST", f"/api/cases/{c8}/team", kwame, {"user_id": uid["DES-304"], "reason": "TC-13 co-examiner without mobile cert"})
+    check("TC-13", s == 409 and code(d) == "ISO17025_6_2", f"lead cannot add an examiner without a valid mobile cert → HTTP {s} {code(d)}")
+    s, d, _ = call("POST", f"/api/cases/{c8}/team", kwame, {"user_id": uid["DES-303"], "reason": "TC-13 co-examiner"})
+    check("TC-13", s == 200, f"lead officer adds a certified co-examiner (DES-303) themselves → HTTP {s}")
+    s, d, _ = call("POST", f"/api/cases/{c8}/tasks", kwame, {"title": "Parse location-sharing app on E01", "assigned_to": uid["DES-301"]})
+    check("TC-13", s == 409 and code(d) == "TEAM", f"task for an officer not on the team is refused by the database → HTTP {s} {code(d)}")
+    s, t1, _ = call("POST", f"/api/cases/{c8}/tasks", kwame, {"title": "Parse location-sharing app on E01", "assigned_to": uid["DES-303"]})
+    s2, t2, _ = call("POST", f"/api/cases/{c8}/tasks", kwame, {"title": "Write timeline of contact", "assigned_to": uid["DES-302"]})
+    check("TC-13", s == 201 and s2 == 201, "lead splits the work: one task each")
+    s, _, _ = call("PATCH", f"/api/tasks/{t1['id']}", nana, {"status": "in_progress", "note": "Started on E01"})
+    s2, d, _ = call("PATCH", f"/api/tasks/{t2['id']}", nana, {"status": "done"})
+    s3, _, _ = call("POST", f"/api/cases/{c8}/tasks", nana, {"title": "Something else", "assigned_to": uid["DES-303"]})
+    check("TC-13", s == 200 and s2 == 403 and s3 == 403, f"co-examiner moves own task (HTTP {s}), not the lead's (HTTP {s2}), and cannot create tasks (HTTP {s3})")
+    s, m, _ = call("POST", f"/api/cases/{c8}/messages", nana, {"kind": "handover", "body": "Handover: E01 parsed up to March. @DES-302 please take April onward."})
+    _, mentions, _ = call("GET", "/api/me/mentions", kwame)
+    check("TC-13", s == 201 and any(x["id"] == m["id"] for x in mentions), "handover with @DES-302 reaches the lead's mentions")
+    s, d, _ = call("POST", f"/api/cases/{c8}/messages", ama, {"body": "not on this team"})
+    check("TC-13", s == 403, f"officer outside the case team cannot post or read the thread → HTTP {s}")
+    call("POST", f"/api/cases/{c8}/presence", nana)
+    s, p, _ = call("POST", f"/api/cases/{c8}/presence", kwame)
+    _, tm, _ = call("GET", f"/api/cases/{c8}/team", kwame)
+    check("TC-13", any(x["badge_number"] == "DES-303" for x in p["present"]) and len(tm["members"]) == 2 and len(tm["tasks"]) == 2,
+          f"lead sees co-examiner present now; team of {len(tm['members'])}, {len(tm['tasks'])} tasks")
 
     passed = sum(ok for _, ok, _ in results)
     tcs = sorted({tc for tc, _, _ in results})

@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { Plus, Search, Trash2, AlertTriangle } from 'lucide-react'
+import { Plus, Search, Trash2, AlertTriangle, ListTodo, AtSign } from 'lucide-react'
 import { api, qs } from '../lib/api'
 import { ago, utc, DISCIPLINES, ENTITY_TYPES, titleCase, daysSince } from '../lib/fmt'
 import { useAuth } from '../App'
 import { Badge, Button, Card, Empty, ErrorBanner, Field, Modal, PageHeader, Spinner, StatusBadge, toast, useApi } from '../components/ui'
+import { IMAGE_SOURCES, ImagePicker, uploadCaseImages } from '../components/Gallery'
 
 function NewCaseWizard({ open, onClose }) {
   const { user } = useAuth()
@@ -15,17 +16,29 @@ function NewCaseWizard({ open, onClose }) {
   const [f, setF] = useState({ title: '', description: '', discipline: 'computer', priority: 'Normal', requesting_agency: '', offence: '', lead_officer_id: '', support_officer_ids: [] })
   const [entities, setEntities] = useState([])
   const [ent, setEnt] = useState({ entity_type: 'suspect', value: '', notes: '' })
+  const [images, setImages] = useState([])
+  const [imgSource, setImgSource] = useState('Scene photograph')
   const [err, setErr] = useState(null)
   const [busy, setBusy] = useState(false)
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
   const officerList = (officers || []).filter((o) => ['DES', 'DEFR'].includes(o.role))
+  // Officers without assign rights can take the case themselves or leave it queued for the Lab Manager
+  const me = (officers || []).find((o) => o.id === user.id)
+  const selfCertified = user.role !== 'DES' || !!me?.certifications?.some((c) => c.discipline === f.discipline && c.valid)
+  const [selfLead, setSelfLead] = useState(true)
+  const takeLead = selfLead && selfCertified
 
   const submit = async () => {
     setBusy(true); setErr(null)
     try {
-      const body = { ...f, lead_officer_id: f.lead_officer_id || null, entities }
+      const lead = canAssign ? f.lead_officer_id || null : takeLead ? user.id : null
+      const body = { ...f, lead_officer_id: lead, entities }
       const res = await api.post('/api/cases', body)
-      toast(`Case ${res.case_number} created`)
+      if (images.length) {
+        try { await uploadCaseImages(res.id, images, { source: imgSource, caption: 'Attached at case intake' }) }
+        catch (x) { toast(`Case created, but images were not saved: ${x.message}`, 'rose') }
+      }
+      toast(`Case ${res.case_number} created${images.length ? ` with ${images.length} image${images.length > 1 ? 's' : ''}` : ''}`)
       onClose(); nav(`/cases/${res.id}`)
     } catch (x) { setErr(x) } finally { setBusy(false) }
   }
@@ -95,11 +108,30 @@ function NewCaseWizard({ open, onClose }) {
               </Field>
             </>
           ) : (
-            <div className="rounded-lg bg-sky-50 p-3 text-sm text-sky-800">You ({user.badge_number}) will be recorded as the lead officer for this intake request. The Lab Manager can reassign it.</div>
+            <div className="space-y-2">
+              <label className={`flex items-start gap-2 rounded-lg border p-3 text-sm ${selfCertified ? 'border-slate-200' : 'border-slate-100 bg-slate-50 text-slate-400'}`}>
+                <input type="checkbox" className="mt-0.5" checked={takeLead} disabled={!selfCertified} onChange={(e) => setSelfLead(e.target.checked)} />
+                <span>
+                  <span className="font-medium text-slate-800">Make me ({user.badge_number}) the lead officer</span>
+                  <span className="block text-xs text-slate-500">Untick to leave the case Queued for the Lab Manager to assign. You can still see cases you registered.</span>
+                </span>
+              </label>
+              {!selfCertified && (
+                <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+                  <AlertTriangle className="mr-1 inline h-4 w-4" />You hold no valid <b>{f.discipline}</b> certification, so ISO 17025 Clause 6.2 does not allow you to lead this case. It will be registered as Queued for the Lab Manager to assign.
+                </div>
+              )}
+            </div>
+          )}
+          <Field label="Attach images (optional)" hint="Scene photos, seized-device photos or screenshots from the extraction tool. Hashed with SHA-256 on save.">
+            <ImagePicker files={images} setFiles={setImages} />
+          </Field>
+          {images.length > 0 && (
+            <Field label="Image source / tool"><select className="input" value={imgSource} onChange={(e) => setImgSource(e.target.value)}>{IMAGE_SOURCES.map((x) => <option key={x}>{x}</option>)}</select></Field>
           )}
           <div className="rounded-lg bg-slate-50 p-3 text-sm">
             <div><b>{f.title || '(untitled)'}</b> · {f.discipline} · {f.priority}</div>
-            <div className="text-slate-500">{f.requesting_agency} {f.offence && `· ${f.offence}`} · {entities.length} linked entities</div>
+            <div className="text-slate-500">{f.requesting_agency} {f.offence && `· ${f.offence}`} · {entities.length} linked entities · {images.length} image{images.length === 1 ? '' : 's'}</div>
             <div className="mt-1 text-xs text-slate-400">A sequential case ID (CYB-YYYY-NNNN) is generated by the database on save.</div>
           </div>
         </div>
@@ -110,6 +142,41 @@ function NewCaseWizard({ open, onClose }) {
           : <Button onClick={submit} loading={busy}>Create case</Button>}
       </div>
     </Modal>
+  )
+}
+
+function MyWork() {
+  const { data: tasks } = useApi(() => api.get('/api/me/tasks'), [])
+  const { data: mentions } = useApi(() => api.get('/api/me/mentions'), [])
+  if (!tasks && !mentions) return null
+  return (
+    <div className="mb-5 grid gap-4 lg:grid-cols-2">
+      <Card title={<span className="flex items-center gap-2"><ListTodo className="h-4 w-4" />My open tasks ({tasks?.length ?? 0})</span>}>
+        {!tasks?.length ? <Empty>No tasks assigned to you. Your lead officer splits the work on each case.</Empty> : (
+          <ul className="divide-y divide-slate-100">
+            {tasks.map((t) => (
+              <li key={t.id} className="flex items-center gap-2 py-2 text-sm">
+                <Badge tone={t.status === 'blocked' ? 'rose' : t.status === 'in_progress' ? 'sky' : 'slate'}>{titleCase(t.status)}</Badge>
+                <span className="min-w-0 flex-1 truncate">{t.title}{t.exhibit_number && <span className="font-mono text-xs text-slate-400"> · {t.exhibit_number.split('-').slice(-1)[0]}</span>}</span>
+                <Link to={`/cases/${t.case_id}`} className="font-mono text-xs text-sky-700 hover:underline">{t.case_number}</Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+      <Card title={<span className="flex items-center gap-2"><AtSign className="h-4 w-4" />Mentions from your case teams ({mentions?.length ?? 0})</span>}>
+        {!mentions?.length ? <Empty>No one has mentioned you in the last 14 days.</Empty> : (
+          <ul className="divide-y divide-slate-100">
+            {mentions.slice(0, 6).map((m) => (
+              <li key={m.id} className="py-2 text-sm">
+                <div className="flex items-center gap-2 text-xs text-slate-500"><b className="text-slate-700">{m.full_name}</b>{m.kind === 'handover' && <Badge tone="amber">Handover</Badge>}<Link to={`/cases/${m.case_id}`} className="font-mono text-sky-700 hover:underline">{m.case_number}</Link><span className="ml-auto">{ago(m.created_at)}</span></div>
+                <div className="mt-0.5 line-clamp-2 text-slate-700">{m.body}</div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+    </div>
   )
 }
 
@@ -127,6 +194,7 @@ export default function Cases({ mine = false }) {
       <PageHeader title={mine ? 'My Assigned Cases' : 'Case Register'}
         subtitle={mine ? `Officer workspace for ${user.full_name} (${user.badge_number}) — open a case to log daily work` : 'Searchable register of all cases visible to your role'}
         actions={user.perms.includes('cases.create') && <Button onClick={() => setWizard(true)}><Plus className="h-4 w-4" />New case</Button>} />
+      {mine && user.perms.includes('worklog.create') && <MyWork />}
       <Card bodyClass="p-0">
         <div className="flex flex-wrap gap-2 border-b border-slate-100 p-3">
           <div className="relative min-w-[220px] flex-1">

@@ -25,6 +25,9 @@ def visibility_clause(user: dict, alias: str = "c") -> tuple[str, list]:
         parts.append(f"EXISTS (SELECT 1 FROM case_assignments a WHERE a.case_id = {alias}.id "
                      f"AND a.user_id = %s AND a.ended_at IS NULL)")
         params.append(user["id"])
+        # Officers can always see cases they registered themselves
+        parts.append(f"{alias}.created_by = %s")
+        params.append(user["id"])
     if has(user, "cases.read_review"):
         parts.append(f"({alias}.status = 'Peer Review' OR EXISTS (SELECT 1 FROM peer_reviews p "
                      f"WHERE p.case_id = {alias}.id AND p.reviewer_id = %s))")

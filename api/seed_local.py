@@ -6,6 +6,7 @@
 Runs as the database OWNER. All data is synthetic and non-sensitive.
 """
 import io
+import zlib
 import os
 import sys
 import time
@@ -20,6 +21,7 @@ from psycopg.types.json import Jsonb
 sys.path.insert(0, str(Path(__file__).parent))
 from app.config import settings  # noqa: E402
 from app.security import hash_secret  # noqa: E402
+import seed_history  # noqa: E402
 
 SEED_PASSWORD = os.getenv("SEED_PASSWORD", "CyberLab!2026")
 NOW = datetime.now(timezone.utc).replace(second=0, microsecond=0)
@@ -58,7 +60,7 @@ USERS = [
     ("reviewer@cyberlab.local", "Efua Darko", "REVIEWER", "REV-401", "4401"),
     ("auditor@cyberlab.local", "Kwesi Appiah", "AUDITOR", "AUD-501", "5501"),
     ("requester@cyberlab.local", "Akosua Frimpong", "REQUESTER", "REQ-601", "6601"),  # external investigating officer
-]
+] + seed_history.EXTRA_USERS
 
 REQ_AGENCY = "CID Financial Crimes"
 REQ_CONTACT = "+233 30 000 4471 · a.frimpong@cid.example"
@@ -104,7 +106,7 @@ CERTS = [
     ("REV-401", "mobile", "Cellebrite Certified Mobile Examiner (CCME)", "Cellebrite", 150, 215),
     ("REV-401", "computer", "GIAC Certified Forensic Examiner (GCFE)", "GIAC", 90, 640),
     ("REV-401", "network", "GIAC Network Forensic Analyst (GNFA)", "GIAC", 60, 670),
-]
+] + seed_history.EXTRA_CERTS
 
 EQUIPMENT = [
     # tag, name, type, make_model, serial, last_cal_days_ago, due_in_days
@@ -114,7 +116,7 @@ EQUIPMENT = [
     ("WS-001", "Forensic workstation", "workstation", "FRED Forensic Recovery Workstation", "FRED-2231", 65, 300),
     ("MK-001", "Mobile extraction toolkit", "mobile_kit", "Cellebrite UFED 4PC kit", "UFED-66120", 245, 120),
     ("IM-001", "Hardware forensic imager", "imager", "Logicube Falcon-NEO", "FNEO-30451", 275, 90),
-]
+] + seed_history.EXTRA_EQUIPMENT
 
 # n, title, discipline, status, lead, supports, created_days_ago, closed_days_ago, agency, offence, priority
 CASES = [
@@ -203,6 +205,187 @@ WORKLOGS = {
 }
 
 
+# Twelve months of finished casework (plus a few current cases) for realistic dashboards and reports.
+HIST_CASES, HIST_ENTITIES, HIST_EXHIBITS, HIST_WORKLOGS, HIST_NCW, HIST_COURT = seed_history.build()
+ALL_CASES = CASES + HIST_CASES
+ENTITIES.update(HIST_ENTITIES)
+EXHIBITS.update(HIST_EXHIBITS)
+WORKLOGS.update(HIST_WORKLOGS)
+
+
+def case_numbers() -> dict:
+    """CYB-YYYY-NNNN issued in order of receipt, restarting each calendar year (as next_case_number() does)."""
+    nums, per_year = {}, {}
+    for c in sorted(ALL_CASES, key=lambda c: -c[6]):
+        y = (NOW - timedelta(days=c[6])).year
+        per_year[y] = per_year.get(y, 0) + 1
+        nums[c[0]] = f"CYB-{y}-{per_year[y]:04d}"
+    return nums, per_year.get(NOW.year, 0)
+
+
+_req_counter: dict = {}
+CASE_NUMBERS: dict = {}
+
+
+def request_number(days_ago: float) -> str:
+    y = (NOW - timedelta(days=days_ago)).year
+    _req_counter[y] = _req_counter.get(y, 0) + 1
+    return f"REQ-{y}-{_req_counter[y]:04d}"
+
+
+def historic_requests(case_meta: dict) -> list:
+    """Past CID Financial Crimes submissions: converted into the historic cases they fed, plus a few rejections."""
+    out = []
+    for n, m in case_meta.items():
+        if n < 100 or m["agency"] != REQ_AGENCY:
+            continue
+        out.append({"status": "converted", "days": m["created"] + 0.5, "case": n, "offence": m["offence"],
+                    "urgency": {"Low": "Normal", "Normal": "Normal", "High": "High", "Urgent": "Urgent"}[m["priority"]],
+                    "discipline": m["discipline"],
+                    "exams": "Forensic examination of the submitted items; recover communications, documents and transaction records "
+                             "relevant to the offence.",
+                    "authority": f"Search warrant SW/{m['number'][4:8]}/{zlib.crc32(m["number"].encode()) % 9000 + 1000} (Circuit Court)",
+                    "summary": f"{m['title']}. Items seized by CID and submitted for examination.",
+                    "items": [(cat, make, model, serial, f"TS-R{zlib.crc32(serial.encode()) % 90000 + 10000}")
+                              for cat, make, model, serial, *_ in EXHIBITS.get(n, [])],
+                    "entities": ENTITIES.get(n, [])[:2],
+                    "comments": [(m["created"] + 0.2, "MGR-001", "Accepted — legal authority verified. Converting to case.", False)]})
+    for days, offence, reason in ((300, "Suspected loan-app harassment", "No legal authority attached; resubmit with a court order."),
+                                  (190, "Lost phone recovery", "Not a criminal matter within the laboratory's scope."),
+                                  (95, "Bank statement verification", "Request is for document authentication — refer to the Document Examination Unit.")):
+        out.append({"status": "rejected", "days": days, "offence": offence, "urgency": "Normal", "discipline": "mobile",
+                    "exams": "See summary.", "authority": "None stated", "summary": offence + ".", "reason": reason,
+                    "items": [], "entities": [], "comments": [(days - 0.4, "MGR-001", reason, False)]})
+    return out
+
+
+def seed_images(cur, uid, case_id, case_meta, exhibit_info) -> int:
+    """Exhibit intake photographs, extraction-tool report screenshots, chat captures and scene photos."""
+    import random as _random
+
+    import seed_images as im
+    from app.storage import store_bytes
+    rng = _random.Random(7)
+    count = 0
+
+    def add(n, ex_id, data, filename, ctype, source, caption, by, when):
+        nonlocal count
+        st = store_bytes(data, f"cases/{case_id[n]}/images", filename, ctype)
+        cur.execute("""INSERT INTO evidence_files (case_id, exhibit_id, filename, size_bytes, sha256, md5, storage_backend, storage_uri,
+                                                   notes, content_type, source, uploaded_by, uploaded_at)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (case_id[n], ex_id, st["filename"], st["size_bytes"], st["sha256"], st["md5"], st["storage_backend"],
+                     st["storage_uri"], caption, ctype, source, by, when))
+        count += 1
+
+    examined = ("Completed", "Released", "In Examination", "Peer Review")
+    chat_done, scene_done = set(), set()
+    for x in exhibit_info:
+        n, m = x["n"], case_meta[x["n"]]
+        day = ago(x["t0"]).strftime("%Y-%m-%d")
+        # 1. intake photograph — every exhibit, taken by the custodian at intake
+        photo = im.exhibit_photo(x["number"], m["number"], x["cat"], x["make"], x["model"], x["serial"], x["seal"], day)
+        st = store_bytes(photo, f"intake-photos/{x['id']}", f"{x['number']}_intake.jpg", "image/jpeg")
+        cur.execute("UPDATE exhibits SET intake_photo_uri = %s WHERE id = %s", (st["storage_uri"], x["id"]))
+        count += 1
+
+        lead = m["lead"] if m["lead"] and m["lead"].startswith("DES") else None
+        if not lead or m["status"] not in examined or n == 9:
+            continue
+        scripted = n < 100
+        # 2. extraction-tool summary page — scripted cases: every exhibit; history: the first exhibit
+        if scripted or x["i"] == 1:
+            tool = rng.choice(im.TOOLS[m["discipline"]])
+            when = ago(x["t0"] - 1.4)
+            data = im.extraction_report(tool, x["number"], m["number"], x["cat"], x["make"], x["model"], x["serial"],
+                                        lead, when.strftime("%Y-%m-%d"))
+            add(n, x["id"], data, f"{x['number']}_{tool.split()[0].lower()}_summary.png", "image/png", tool,
+                f"{tool} extraction summary for {x['number']} ({x['make']} {x['model']})", uid[lead], when)
+        # 3. chat capture from a handset
+        if x["cat"] == "smartphone" and n not in chat_done and (scripted or rng.random() < 0.3):
+            chat_done.add(n)
+            when = ago(x["t0"] - 2.5)
+            contact = rng.choice(["MoMo Support", "Boss T", "Unknown +233 24 000 7781", "Agent Kojo", "Customer Care"])
+            add(n, x["id"], im.chat_capture(m["number"], x["number"], contact, when.strftime("%d %B %Y")),
+                f"{x['number']}_chat_capture.png", "image/png", "Screenshot (decoded chat)",
+                f"Chat thread with '{contact}' decoded from {x['number']}", uid[lead], when)
+        # 4. scene photograph from the field responder
+        field = [w for w in WORKLOGS.get(n, []) if w[2] == "field_update"]
+        if field and n not in scene_done and (scripted or rng.random() < 0.35):
+            scene_done.add(n)
+            w = field[0]
+            place = m["title"].split("—")[-1].strip() if "—" in m["title"] else "seizure location"
+            add(n, None, im.scene_photo(m["number"], place, ago(w[0]).strftime("%Y-%m-%d")),
+                f"{m['number']}_scene_01.jpg", "image/jpeg", "Scene photograph",
+                f"Seizure location — evidence markers 1–4 ({place})", uid[w[1]], ago(w[0], hours=1))
+    return count
+
+
+def seed_teamwork(cur, uid, case_id, case_meta, exhibit_ids) -> None:
+    """Two officers on one case: a task split per exhibit and a team thread with handovers and @mentions."""
+    def ex(n, i):
+        return exhibit_ids.get(f"{case_meta[n]['number']}-E{i:02d}")
+
+    def task(n, badge, title, status, by, exhibit=None, note="", days=3):
+        cur.execute("""INSERT INTO exhibit_tasks (case_id, exhibit_id, assigned_to, title, status, note, created_by, created_at, completed_at)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (case_id[n], exhibit, uid[badge], title, status, note, uid[by], ago(days), ago(days - 1) if status == "done" else None))
+
+    def msg(n, badge, body, days, kind="note", exhibit=None):
+        mentions = [uid[b] for b in uid if f"@{b}" in body]
+        cur.execute("""INSERT INTO case_messages (case_id, user_id, badge_number, kind, body, mentions, exhibit_id, created_at)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""", (case_id[n], uid[badge], badge, kind, body, mentions, exhibit, ago(days)))
+
+    # Crypto investment fraud — DES-302 leads, DES-301 supports on wallet clustering
+    task(6, "DES-302", "Image laptop SSD and verify hashes", "done", "DES-302", ex(6, 1), days=24)
+    task(6, "DES-302", "Recover browser wallet extensions and seed phrases", "done", "DES-302", ex(6, 1), days=16)
+    task(6, "DES-301", "Cluster wallet addresses and trace to exchange deposits", "in_progress", "DES-302", ex(6, 2),
+         "Two clusters linked to the same exchange account so far", days=15)
+    task(6, "DES-302", "Prepare KYC request for exchange", "blocked", "DES-302", None, "Waiting on legal authority from EOCO", days=9)
+    task(6, "DES-301", "Draft findings section for wallet analysis", "todo", "DES-302", ex(6, 2), days=2)
+    msg(6, "DES-302", "@DES-301 thanks for helping on this one. I've imaged both drives — E02 (Crucial SSD) is back in the vault, "
+                     "E01 laptop is still with me. Can you take the wallet clustering?", 15.2)
+    msg(6, "DES-301", "Yes, I'll start on E02 today. Please hand over the address list you pulled from the browser extensions.", 15.0,
+        kind="question")
+    msg(6, "DES-302", "Handover: extension data exported to the case files (wallets_export.csv). 37 addresses, 9 with balances. "
+                     "Seed phrase found in a notes app on E01 — treat as sensitive. @DES-301 you own the clustering from here.", 14.6,
+        kind="handover", exhibit=ex(6, 1))
+    msg(6, "DES-301", "Clustering done for 2 of 3 groups — both deposit into the same exchange account. That's what we need "
+                     "the KYC request for. @MGR-001 can you chase EOCO for the authority?", 9.2)
+    msg(6, "MGR-001", "Chased EOCO this morning; they expect the court order this week.", 8.8)
+
+    # SIM-swap syndicate — DES-301 leads, DFR-201 supports with telco liaison
+    task(5, "DES-301", "Extract Tecno Camon 20 (E01)", "done", "DES-301", ex(5, 1), days=11)
+    task(5, "DES-301", "Parse Infinix Hot 30 (E02) and extract wallet addresses", "in_progress", "DES-301", ex(5, 2), days=6)
+    task(5, "DFR-201", "Obtain telco subscriber records for the 14 swapped numbers", "done", "DES-301", None,
+         "Production order served; records received", days=5)
+    task(5, "DFR-201", "Match SIM-swap times against victim withdrawals", "in_progress", "DES-301", None, days=2)
+    task(5, "DES-301", "Image USB drive (E03)", "todo", "DES-301", ex(5, 3), days=1)
+    msg(5, "DES-301", "@DFR-201 the SMS templates on E01 reference 14 numbers. Can you get subscriber records for them?", 6.1)
+    msg(5, "DFR-201", "Production order served on the network. Records in — 11 of 14 numbers were swapped at the same agent kiosk.", 3.0,
+        kind="handover")
+    msg(5, "DES-301", "Good. I'm halfway through E02; wallet addresses match two of the victims' transfers. "
+                     "Leaving E03 for tomorrow.", 1.1, exhibit=ex(5, 2))
+
+    # Website defacement — DFR-201 leads, DES-301 supports (exhibit held back by the open NCW)
+    task(9, "DFR-201", "Collect hosting-provider web logs", "done", "DFR-201", None, days=6)
+    task(9, "DES-301", "Analyse web logs for attacker IPs", "in_progress", "DFR-201", None, days=5)
+    task(9, "DES-301", "Image web-server SSD (after NCW is closed)", "blocked", "DFR-201", ex(9, 1),
+         "Seal broken at intake — waiting on the NCW decision", days=5)
+    msg(9, "DFR-201", "@DES-301 don't image E01 until the Lab Manager closes the NCW on the broken seal. Logs from the host are in.", 5.2,
+        kind="handover", exhibit=ex(9, 1))
+    msg(9, "DES-301", "Understood. Working from the hosting logs for now — 103.75.190.12 shows up before the defacement.", 1.0)
+
+
+def clear_local_store() -> None:
+    """A reset recreates the database, so stored objects from the previous seed are orphaned — remove them."""
+    import shutil
+    if settings.STORAGE_BACKEND != "minio" and os.path.isdir(settings.FS_STORE_PATH):
+        for name in os.listdir(settings.FS_STORE_PATH):
+            target = os.path.join(settings.FS_STORE_PATH, name)
+            shutil.rmtree(target) if os.path.isdir(target) else os.remove(target)
+
+
 class _Upload:
     def __init__(self, name: str, data: bytes, ctype: str = "application/octet-stream"):
         self.filename, self.file, self.content_type = name, io.BytesIO(data), ctype
@@ -219,6 +402,7 @@ def seed(conn: psycopg.Connection) -> None:
             pgsql.Literal(settings.APP_DB_PASSWORD)))
     cur.execute("ALTER ROLE cims_app SET search_path = cims, public")
     cur.execute(schema_file().read_text())
+    clear_local_store()
     cur.execute("SET search_path = cims, public")
 
     # Seeding historic records: temporarily disable the gates that would block back-dated history.
@@ -230,7 +414,7 @@ def seed(conn: psycopg.Connection) -> None:
     for email, name, role, badge, pin in USERS:
         cur.execute("INSERT INTO users (email, full_name, role, badge_number, password_hash, pin_hash, created_at) "
                     "VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id",
-                    (email, name, role, badge, hash_secret(SEED_PASSWORD), hash_secret(pin), ago(120)))
+                    (email, name, role, badge, hash_secret(SEED_PASSWORD), hash_secret(pin), ago(400)))
         uid[badge] = cur.fetchone()["id"]
         badge_of[uid[badge]] = badge
     mgr, cus = uid["MGR-001"], uid["CUS-101"]
@@ -249,16 +433,20 @@ def seed(conn: psycopg.Connection) -> None:
 
     # --- cases, assignments, entities
     year = NOW.strftime("%Y")
+    numbers, this_year = case_numbers()
+    CASE_NUMBERS.update(numbers)
     case_id, case_meta = {}, {}
-    for n, title, disc, status, lead, supports, created, closed, agency, offence, prio in CASES:
-        num = f"CYB-{year}-{n:04d}"
+    for n, title, disc, status, lead, supports, created, closed, agency, offence, prio in ALL_CASES:
+        num = numbers[n]
         cur.execute("""INSERT INTO cases (case_number, title, description, discipline, priority, status, requesting_agency, offence,
                                           created_by, created_at, updated_at, closed_at)
                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-                    (num, title, f"Synthetic test case for local UAT — {offence.lower()}.", disc, prio, status, agency, offence,
+                    (num, title, f"{agency} requests forensic examination of seized items in connection with "
+                     f"{offence.lower()} (synthetic demo record).", disc, prio, status, agency, offence,
                      uid["DFR-201"] if n in (10,) else mgr, ago(created), ago(closed or 0), closed and ago(closed)))
         case_id[n] = cur.fetchone()["id"]
-        case_meta[n] = {"created": created, "closed": closed, "status": status, "number": num, "lead": lead}
+        case_meta[n] = {"created": created, "closed": closed, "status": status, "number": num, "lead": lead,
+                        "agency": agency, "offence": offence, "discipline": disc, "title": title, "priority": prio}
         if lead:
             cur.execute("INSERT INTO case_assignments (case_id, user_id, assignment, assigned_by, assigned_at, reason) "
                         "VALUES (%s,%s,'lead',%s,%s,'Initial allocation')", (case_id[n], uid[lead], mgr, ago(created - 0.2)))
@@ -268,7 +456,7 @@ def seed(conn: psycopg.Connection) -> None:
         for etype, val in ENTITIES.get(n, []):
             cur.execute("INSERT INTO case_entities (case_id, entity_type, value, created_by, created_at) VALUES (%s,%s,%s,%s,%s)",
                         (case_id[n], etype, val, mgr, ago(created - 0.1)))
-    cur.execute("SELECT setval('case_number_seq', %s)", (len(CASES),))
+    cur.execute("SELECT setval('case_number_seq', %s)", (this_year,))
 
     # --- exhibits & chain of custody (hash-chain trigger stays ACTIVE)
     def coc(ex_id, action, frm, to, loc, notes, when, rp=True, cp=True, rec=None):
@@ -278,7 +466,7 @@ def seed(conn: psycopg.Connection) -> None:
                     (ex_id, action, frm, to, loc, notes, rp, cp, rec or cus, when))
 
     ex_count = 0
-    exhibit_ids = {}
+    exhibit_ids, exhibit_info = {}, []
     for n, items in EXHIBITS.items():
         m = case_meta[n]
         for i, (cat, make, model, serial, rack, shelf, locker, extra) in enumerate(items, 1):
@@ -294,6 +482,8 @@ def seed(conn: psycopg.Connection) -> None:
                          extra.get("reprocessing_status", "none"), cus, ago(m["created"] - 0.1)))
             ex = cur.fetchone()["id"]
             exhibit_ids[num] = ex
+            exhibit_info.append({"n": n, "number": num, "id": ex, "cat": cat, "make": make, "model": model,
+                                 "serial": serial, "seal": seal, "t0": m["created"] - 0.1, "i": i})
             ex_count += 1
             loc = f"Vault A / {rack} / {shelf} / {locker}"
             t0 = m["created"] - 0.1
@@ -327,7 +517,7 @@ def seed(conn: psycopg.Connection) -> None:
             wl += 1
 
     # --- peer reviews: finished cases approved; CYB-0007 pending both stages
-    for n in (1, 2, 3, 4):
+    for n in [k for k, m in case_meta.items() if m["status"] in ("Completed", "Released")]:
         closed = case_meta[n]["closed"]
         for stage, rev, d in (("technical", "REV-401", 3), ("administrative", "MGR-001", 1)):
             cur.execute("""INSERT INTO peer_reviews (case_id, stage, reviewer_id, decision, comments, assigned_by, assigned_at, decided_at)
@@ -337,6 +527,11 @@ def seed(conn: psycopg.Connection) -> None:
     for stage, rev in (("technical", "REV-401"), ("administrative", "MGR-001")):
         cur.execute("INSERT INTO peer_reviews (case_id, stage, reviewer_id, assigned_by, assigned_at) VALUES (%s,%s,%s,%s,%s)",
                     (case_id[7], stage, uid[rev], uid["DES-301"], ago(2)))
+    for n in [k for k, m in case_meta.items() if m["status"] == "Peer Review" and k != 7]:
+        cur.execute("INSERT INTO peer_reviews (case_id, stage, reviewer_id, assigned_by, assigned_at) VALUES (%s,'technical',%s,%s,%s)",
+                    (case_id[n], uid["REV-401"], uid[case_meta[n]["lead"]], ago(1.5)))
+
+    seed_teamwork(cur, uid, case_id, case_meta, exhibit_ids)
 
     # --- nonconforming work: 1 OPEN (broken seal on CYB-0009), 1 historic resolved
     cur.execute("""INSERT INTO nonconforming_work (case_id, exhibit_id, title, description, clause, severity, raised_by, raised_at)
@@ -350,6 +545,13 @@ def seed(conn: psycopg.Connection) -> None:
                 (case_id[3], "Acquisition hash not recorded in notes",
                  "Initial exam note omitted the verification hash.", uid["REV-401"], ago(35),
                  "Hash added from imaging log; examiner retrained on note template.", mgr, ago(33)))
+    for n, (title, resolution) in HIST_NCW:
+        m = case_meta[n]
+        raised = m["created"] - 1.5
+        cur.execute("""INSERT INTO nonconforming_work (case_id, title, description, clause, severity, status, raised_by, raised_at,
+                                                       resolution, resolved_by, resolved_at)
+                       VALUES (%s,%s,%s,'7.10','Minor','resolved',%s,%s,%s,%s,%s)""",
+                    (case_id[n], title, f"{title} on {m['number']}.", uid["REV-401"], ago(raised), resolution, mgr, ago(raised - 2)))
 
     # --- seed sample forensic files into the configured store
     files = 0
@@ -378,26 +580,30 @@ def seed(conn: psycopg.Connection) -> None:
                         (case_id[n], st["filename"], st["size_bytes"], st["sha256"], st["md5"], st["storage_backend"],
                          st["storage_uri"], "Seeded synthetic artefact", uploader, ago(case_meta[n]["created"] - 3)))
             files += 1
+        images = seed_images(cur, uid, case_id, case_meta, exhibit_info)
     except Exception as exc:  # noqa: BLE001
+        images = 0
         print(f"[seed] WARNING: could not seed sample files into {settings.STORAGE_BACKEND}: {exc}")
 
     # --- agency requests (portal); the converted one feeds CYB-0005 and links to its exhibits
     req_n = 0
-    for i, r in enumerate(REQUESTS, 1):
-        num = f"REQ-{year}-{i:04d}"
+    for i, r in enumerate(sorted(REQUESTS + historic_requests(case_meta), key=lambda r: -r["days"]), 1):
+        num = request_number(r["days"])
         comments = [{"at": ago(d).isoformat(), "by_name": next(u[1] for u in USERS if u[3] == b), "by_badge": b,
                      "role": next(u[2] for u in USERS if u[3] == b), "text": t, "internal": internal}
                     for d, b, t, internal in r["comments"]]
         conv = r["status"] == "converted"
+        decided = conv or r["status"] == "rejected"
         cur.execute("""INSERT INTO service_requests (request_number, submitted_by, requesting_agency, officer_name, officer_contact,
                               offence, urgency, discipline, requested_examinations, legal_authority, summary, entities, status, comments,
-                              decided_by, decided_at, case_id, converted_by, converted_at, created_at, updated_at)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                              decided_by, decided_at, decision_reason, case_id, converted_by, converted_at, created_at, updated_at)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                     (num, uid["REQ-601"], REQ_AGENCY, "Det. Insp. Akosua Frimpong", REQ_CONTACT, r["offence"], r["urgency"],
                      r["discipline"], r["exams"], r["authority"], r["summary"],
                      Jsonb([{"entity_type": t, "value": v, "notes": ""} for t, v in r["entities"]]), r["status"], Jsonb(comments),
-                     mgr if conv else None, ago(r["days"] - 0.5) if conv else None, case_id[r["case"]] if conv else None,
-                     mgr if conv else None, ago(r["days"] - 0.5) if conv else None, ago(r["days"]), ago(r["days"] - 0.5 if conv else 0)))
+                     mgr if decided else None, ago(r["days"] - 0.5) if decided else None, r.get("reason"),
+                     case_id[r["case"]] if conv else None,
+                     mgr if conv else None, ago(r["days"] - 0.5) if conv else None, ago(r["days"]), ago(r["days"] - 0.5 if decided else 0)))
         rid = cur.fetchone()["id"]
         for j, (cat, make, model, serial, seal) in enumerate(r["items"], 1):
             ex = exhibit_ids.get(f"{case_meta[r['case']]['number']}-E{j:02d}") if conv else None
@@ -405,18 +611,21 @@ def seed(conn: psycopg.Connection) -> None:
                            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                         (rid, j, cat, make, model, serial, seal, f"{make} {model} declared by requesting officer", ex))
         req_n += 1
-    cur.execute("SELECT setval('request_number_seq', %s)", (len(REQUESTS),))
+    cur.execute("SELECT setval('request_number_seq', %s)", (_req_counter.get(NOW.year, 0),))
 
     cur.execute("ALTER TABLE officer_work_logs ENABLE TRIGGER owl_gate")
     cur.execute("ALTER TABLE case_assignments ENABLE TRIGGER ca_competence")
 
     court_n = seed_court_reports(cur, uid, case_id)
+    audit_n = backfill_audit(cur)
 
     cur.execute("INSERT INTO audit_log (action, detail) VALUES ('system.seed', %s)",
-                (Jsonb({"cases": len(CASES), "exhibits": ex_count, "work_logs": wl, "files": files, "court_reports": court_n}),))
+                (Jsonb({"cases": len(ALL_CASES), "exhibits": ex_count, "work_logs": wl, "files": files, "images": images,
+                        "court_reports": court_n, "audit_backfill": audit_n}),))
     conn.commit()
-    print(f"[seed] OK — {len(USERS)} users, {len(CASES)} cases, {req_n} agency requests, {ex_count} exhibits, {wl} work logs, {len(EQUIPMENT)} equipment, "
-          f"1 open NCW, {files} sample files, {court_n} court reports.")
+    print(f"[seed] OK — {len(USERS)} users, {len(ALL_CASES)} cases, {req_n} agency requests, {ex_count} exhibits, {wl} work logs, "
+          f"{len(EQUIPMENT)} equipment, 1 open NCW, {files} sample files, {images} images, {court_n} court reports, "
+          f"{audit_n} audit events.")
 
 
 COURT_0001 = {
@@ -461,9 +670,21 @@ def seed_court_reports(cur, uid, case_id) -> int:
         cur.execute("""INSERT INTO court_report_events (report_id, action, user_id, badge_number, role, pin_verified, comment, at)
                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""", (rid, action, u["id"], badge, u["role"], pin, comment, at))
 
+    # Historic issued reports (numbered in issue order, per calendar year), then the scenario reports
+    hist = seed_historic_court_reports(cur, users, uid, case_id, ev, issue_report)
+
     # Issued report — Business email compromise case
     facts = court.gather_facts(cur, case_id[1], uid["DES-301"])
-    content = {**court.default_content(facts), **COURT_0001}
+    swap = {"CYB-2026-0001": facts["case"]["case_number"] if isinstance(facts.get("case"), dict) and facts["case"].get("case_number")
+            else CASE_NUMBERS[1],
+            "2026-09-26": ago(63).strftime("%Y-%m-%d"), "2026-09-25": ago(64).strftime("%Y-%m-%d"),
+            "2026-08-02": ago(100).strftime("%Y-%m-%d")}
+    scenario = {}
+    for k, v in COURT_0001.items():
+        for a, b in swap.items():
+            v = v.replace(a, b)
+        scenario[k] = v
+    content = {**court.default_content(facts), **scenario}
     cur.execute("""INSERT INTO court_reports (report_number, case_id, title, content, author_id, created_at)
                    VALUES (next_court_report_number(), %s, %s, %s, %s, %s) RETURNING id""",
                 (case_id[1], "Expert forensic examination report — business email compromise", Jsonb(content), uid["DES-301"], ago(36)))
@@ -476,7 +697,7 @@ def seed_court_reports(cur, uid, case_id) -> int:
     cur.execute("UPDATE court_reports SET status = 'approved', reviewed_at = %s, review_comments = %s WHERE id = %s",
                 (ago(32), "Methods appropriate, findings reproduced from the forensic images, opinion supported.", r1))
     ev(r1, "REV-401", "approved", "Methods appropriate, findings reproduced from the forensic images, opinion supported.", ago(32))
-    issue_report(cur, users["MGR-001"], r1)
+    issue_report(cur, users["MGR-001"], r1, at=ago(31))
 
     # Draft report — SIM-swap case (in examination)
     facts5 = court.gather_facts(cur, case_id[5], uid["DES-301"])
@@ -488,7 +709,125 @@ def seed_court_reports(cur, uid, case_id) -> int:
                 (case_id[5], "Expert forensic examination report — SIM-swap syndicate", Jsonb(content5), uid["DES-301"], ago(1)))
     r2 = cur.fetchone()["id"]
     ev(r2, "DES-301", "created", "", ago(1), pin=False)
-    return 2
+    return 2 + hist
+
+
+def seed_historic_court_reports(cur, users, uid, case_id, ev, issue_report) -> int:
+    from app import court
+    valid = {(b, d) for b, d, _, _, _, exp in CERTS if exp > 0}
+    meta = {c[0]: c for c in HIST_CASES}
+    picks = [n for n in HIST_COURT if (meta[n][4], meta[n][2]) in valid]
+    picks.sort(key=lambda n: -meta[n][7])        # oldest closure first → lowest report number
+    per_year: dict = {}
+    for n in picks:
+        _, title, disc, status, lead, _, created, closed, agency, offence, _ = meta[n]
+        issued_days = closed + 2
+        y = (NOW - timedelta(days=issued_days)).year
+        per_year[y] = per_year.get(y, 0) + 1
+        number = f"GPS-CCU-CR-{y}-{per_year[y]:04d}"
+        facts = court.gather_facts(cur, case_id[n], uid[lead])
+        content = {**court.default_content(facts),
+                   "instructions": f"{agency} requested the laboratory to examine the submitted exhibits in connection with an "
+                                   f"allegation of {offence.lower()}, and to report any artefacts relevant to that allegation.",
+                   "background": f"{title}. The exhibits listed in this report were received at the laboratory under seal and "
+                                 f"recorded in the chain of custody.",
+                   "findings": "1. Each exhibit was acquired using validated tools through write-protection; acquisition hashes "
+                               "were verified.\n\n2. Communications, documents and transaction artefacts relevant to the allegation "
+                               "were recovered and are listed in the attached schedule.\n\n3. A timeline of user activity during the "
+                               "offence window was reconstructed from the recovered artefacts.",
+                   "opinion": "In my opinion the recovered artefacts support the proposition that the exhibits were used in "
+                              "connection with the alleged offence. The findings do not, on their own, identify the user of each device.",
+                   "limitations": "Opinions are limited to the exhibits listed. Encrypted or deleted data that could not be recovered "
+                                  "was not examined."}
+        cur.execute("""INSERT INTO court_reports (report_number, case_id, title, content, author_id, created_at)
+                       VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
+                    (number, case_id[n], f"Expert forensic examination report — {title.split('—')[0].strip().lower()}",
+                     Jsonb(content), uid[lead], ago(issued_days + 6)))
+        rid = cur.fetchone()["id"]
+        ev(rid, lead, "created", "", ago(issued_days + 6), pin=False)
+        cur.execute("UPDATE court_reports SET reviewer_id = %s, status = 'in_review', submitted_at = %s WHERE id = %s",
+                    (uid["REV-401"], ago(issued_days + 4), rid))
+        ev(rid, lead, "submitted", "Examiner signed the report and declaration", ago(issued_days + 4))
+        cur.execute("UPDATE court_reports SET status = 'approved', reviewed_at = %s, review_comments = %s WHERE id = %s",
+                    (ago(issued_days + 3), "Findings reproduced from the forensic images; opinion supported.", rid))
+        ev(rid, "REV-401", "approved", "Findings reproduced from the forensic images; opinion supported.", ago(issued_days + 3))
+        issue_report(cur, users["MGR-001"], rid, at=ago(issued_days))
+    cur.execute("SELECT setval('court_report_seq', %s, %s)", (max(per_year.get(NOW.year, 0), 1), per_year.get(NOW.year, 0) > 0))
+    return len(picks)
+
+
+def backfill_audit(cur) -> int:
+    """Reconstruct the system audit trail for the seeded history, in time order, so the Audit page
+    reads like a year of real use (sign-ins, intake, custody, work logs, reviews, reports)."""
+    cur.execute("""
+        INSERT INTO audit_log (at, user_id, badge_number, role, action, entity_type, entity_id, outcome, detail)
+        SELECT at, user_id, badge, role, action, etype, eid, 'success', detail FROM (
+          SELECT min(x.at) - interval '25 minutes' AS at, x.user_id, u.badge_number AS badge, u.role::text AS role,
+                 'auth.login' AS action, NULL AS etype, NULL AS eid, '{}'::jsonb AS detail
+            FROM (SELECT user_id, created_at AS at FROM officer_work_logs
+                  UNION ALL SELECT recorded_by, event_at FROM chain_of_custody) x
+            JOIN users u ON u.id = x.user_id
+           GROUP BY x.user_id, u.badge_number, u.role, date_trunc('day', x.at)
+          UNION ALL
+          SELECT c.created_at, c.created_by, u.badge_number, u.role::text, 'case.create', 'case', c.id::text,
+                 jsonb_build_object('case_number', c.case_number)
+            FROM cases c JOIN users u ON u.id = c.created_by
+          UNION ALL
+          SELECT a.assigned_at, a.assigned_by, u.badge_number, u.role::text,
+                 CASE a.assignment WHEN 'lead' THEN 'case.assign_lead' ELSE 'case.assign_support' END, 'case', a.case_id::text,
+                 jsonb_build_object('officer', o.badge_number)
+            FROM case_assignments a JOIN users u ON u.id = a.assigned_by JOIN users o ON o.id = a.user_id
+          UNION ALL
+          SELECT e.created_at, e.registered_by, u.badge_number, u.role::text, 'exhibit.register', 'exhibit', e.id::text,
+                 jsonb_build_object('exhibit_number', e.exhibit_number)
+            FROM exhibits e JOIN users u ON u.id = e.registered_by
+          UNION ALL
+          SELECT k.event_at, k.recorded_by, u.badge_number, u.role::text, 'custody.' || k.action, 'exhibit', k.exhibit_id::text,
+                 jsonb_build_object('coc_id', k.id, 'location', k.location)
+            FROM chain_of_custody k JOIN users u ON u.id = k.recorded_by
+          UNION ALL
+          SELECT w.created_at, w.user_id, w.badge_number, u.role::text, 'worklog.' || w.entry_type, 'case', w.case_id::text,
+                 jsonb_build_object('hours', w.hours)
+            FROM officer_work_logs w JOIN users u ON u.id = w.user_id
+          UNION ALL
+          SELECT f.uploaded_at, f.uploaded_by, u.badge_number, u.role::text,
+                 CASE WHEN f.content_type LIKE 'image/%%' THEN 'case.image_add' ELSE 'forensics.file_upload' END, 'case', f.case_id::text,
+                 jsonb_build_object('file', f.filename, 'sha256', f.sha256)
+            FROM evidence_files f JOIN users u ON u.id = f.uploaded_by
+          UNION ALL
+          SELECT p.decided_at, p.reviewer_id, u.badge_number, u.role::text, 'review.' || p.decision, 'case', p.case_id::text,
+                 jsonb_build_object('stage', p.stage)
+            FROM peer_reviews p JOIN users u ON u.id = p.reviewer_id WHERE p.decided_at IS NOT NULL
+          UNION ALL
+          SELECT n.raised_at, n.raised_by, u.badge_number, u.role::text, 'ncw.raise', 'case', n.case_id::text,
+                 jsonb_build_object('title', n.title)
+            FROM nonconforming_work n JOIN users u ON u.id = n.raised_by
+          UNION ALL
+          SELECT n.resolved_at, n.resolved_by, u.badge_number, u.role::text, 'ncw.resolve', 'case', n.case_id::text,
+                 jsonb_build_object('title', n.title)
+            FROM nonconforming_work n JOIN users u ON u.id = n.resolved_by WHERE n.resolved_at IS NOT NULL
+          UNION ALL
+          SELECT e.at, e.user_id, e.badge_number, e.role, 'court.' || e.action, 'court_report', e.report_id::text,
+                 jsonb_build_object('report_number', r.report_number)
+            FROM court_report_events e JOIN court_reports r ON r.id = e.report_id
+          UNION ALL
+          SELECT m.created_at, m.user_id, m.badge_number, u.role::text, 'team.' || m.kind, 'case', m.case_id::text,
+                 jsonb_build_object('message_id', m.id)
+            FROM case_messages m JOIN users u ON u.id = m.user_id
+          UNION ALL
+          SELECT t.created_at, t.created_by, u.badge_number, u.role::text, 'team.task_create', 'case', t.case_id::text,
+                 jsonb_build_object('task_id', t.id, 'title', t.title)
+            FROM exhibit_tasks t JOIN users u ON u.id = t.created_by          UNION ALL
+          SELECT s.created_at, s.submitted_by, u.badge_number, u.role::text, 'request.submit', 'service_request', s.id::text,
+                 jsonb_build_object('request_number', s.request_number)
+            FROM service_requests s JOIN users u ON u.id = s.submitted_by
+          UNION ALL
+          SELECT s.decided_at, s.decided_by, u.badge_number, u.role::text,
+                 CASE s.status WHEN 'converted' THEN 'request.convert' ELSE 'request.' || s.status END, 'service_request', s.id::text,
+                 jsonb_build_object('request_number', s.request_number)
+            FROM service_requests s JOIN users u ON u.id = s.decided_by WHERE s.decided_at IS NOT NULL
+        ) t WHERE at <= now() ORDER BY at""")
+    return cur.rowcount
 
 
 def main() -> None:

@@ -41,6 +41,28 @@ All accounts use the password **`CyberLab!2026`** (set by `SEED_PASSWORD` in `.e
 | reviewer@cyberlab.local | Peer Reviewer | REV-401 | 4401 | Technical review. Cannot review own work |
 | auditor@cyberlab.local | System Auditor | AUD-501 | 5501 | Read-only audit trails, hash verification, analytics |
 | requester@cyberlab.local | Requesting Officer (external agency) | REQ-601 | 6601 | Agency request portal only: submits examination requests and tracks their own. No access to cases, custody or findings |
+| des.nana@cyberlab.local | DES | DES-303 | 3303 | Mobile and cloud examiner (history and workload) |
+| des.kojo@cyberlab.local | DES | DES-304 | 3304 | Computer and network examiner (history and workload) |
+| defr.esi@cyberlab.local | DEFR | DFR-202 | 2202 | Second first responder (field updates in the history) |
+
+## Demo data, images and live updates
+
+The seed builds a working laboratory, not an empty one:
+
+- **Twelve months of history** (`api/seed_history.py`): about 70 finished cases with exhibits, hash-chained custody (intake, check-out, check-in, release), examiner work logs, approved two-stage reviews, resolved NCWs, CID agency requests that were converted or rejected, and issued court reports. Seven more cases are in progress. Case, request and court-report numbers follow the date of receipt and restart each year, as the live system does. The audit log is rebuilt from that history, so the Audit page reads like a year of real use. It's all generated relative to today and is the same on every reset.
+- **The 12 scenario cases** that the acceptance tests exercise sit on top of the history (SIM-swap syndicate, broken-seal defacement case, insider theft in peer review, and so on). Find them by title; their numbers depend on the date.
+- **Images on every case.** Each exhibit has an intake photograph: a real photo of that kind of device from Wikimedia Commons, with the evidence label and scale bar laid over it. Examined exhibits also have an extraction-tool summary page (UFED, AXIOM, XRY, FTK Imager…), and many cases have a decoded-chat screenshot or a scene photograph. Sources and licences are in `api/brand/stock/CREDITS.md`. Every image is stamped *synthetic demo record*.
+- **Officers add images** from the case page (*Images & extraction screenshots → Add images*) or while creating a case. They pick the tool or source, the exhibit and a caption. Images are hashed (SHA-256/MD5) on the server and are append-only, like other evidence files, and closed cases refuse new images.
+- **Live updates.** The app checks `/api/live` every 5 seconds. When anything changes on any desk (a handoff, a work log, a review, an image, a status change), every open page refreshes its data without a reload. The sidebar shows **Live**, when it last synced, and the latest action.
+- **Two (or more) officers on one case.** The case page has a *Case team — who is doing what* panel:
+  - **Team cards** show each officer's hours, open and done tasks, and last log on this case.
+  - **Add co-examiner:** the lead officer can add one without asking the Lab Manager. The ISO 17025 Clause 6.2 certification check still applies.
+  - **Work split:** the lead assigns tasks per exhibit or line of enquiry (to do, in progress, blocked, done), and each officer moves their own. The database refuses a task for anyone not on the case team.
+  - **Team thread:** append-only notes, **handovers** and questions with `@BADGE` mentions, kept with the case record.
+  - **Presence:** a banner shows who else has the case open right now.
+  - *My Assigned Cases* lists each officer's open tasks and recent mentions.
+  - The seed shows this on the crypto-fraud case (DES-302 and DES-301), the SIM-swap case (DES-301 and DFR-201) and the defacement case (DFR-201 and DES-301). Acceptance test TC-13 checks the rules.
+- **Analytics.** The Command Centre has a 12-month throughput chart (received vs finished, average turnaround) and lab totals. *Audit & Analytics → Analytics* breaks it down by month, discipline, device type, requesting agency and examiner workload.
 
 ## Agency request portal
 
@@ -52,7 +74,7 @@ Investigating officers from outside agencies don't get case access. They get an 
 4. **Receive.** Declared items are not exhibits until they physically arrive. When the custodian registers an exhibit for that case, the intake form offers the request's declared items, prefills the device details, and links the new exhibit to the declared item. Chain of custody starts at that intake, as before.
 5. **Track.** The requester's view shows a status stepper and, per declared item: the exhibit number, then *Awaiting delivery to lab*, *Received — in secure vault*, *Under examination* or *Released / returned*. For the case it shows the number and the status group (Pending / Ongoing / Finished) only. Findings are never exposed.
 
-The portal adds two tables (`service_requests`, `request_items`) in front of the 13-table core without changing how the core behaves. The `gate_request_status` trigger enforces the lifecycle (`submitted → triaged → accepted/rejected → converted`; rejected and converted are final; a rejection needs a reason), and requests can't be deleted. The seed includes three requests: one *submitted*, one *triaged* with a comment thread, and one *converted* that feeds CYB-0005 with its three exhibits linked.
+The portal adds two tables (`service_requests`, `request_items`) in front of the 13-table core without changing how the core behaves. The `gate_request_status` trigger enforces the lifecycle (`submitted → triaged → accepted/rejected → converted`; rejected and converted are final; a rejection needs a reason), and requests can't be deleted. The seed includes three requests: one *submitted*, one *triaged* with a comment thread, and one *converted* that feeds the SIM-swap scenario case with its three exhibits linked. The history adds more past requests from CID Financial Crimes, both converted and rejected.
 
 ## Reports (every officer)
 
@@ -88,7 +110,7 @@ To change the logo, drop the official crest at `api/brand/logo.png`. See `api/br
 5. **Verify, with no login:** `http://localhost:3000/verify`. Upload a PDF to see one of three results: *Authentic and current*, *Authentic but superseded or withdrawn*, or *Not verified* (any change, even one byte).
 6. **Amend or withdraw:** issued reports are never edited. An amendment creates version 2 with a printed reason and supersedes version 1, which stays on record and still verifies, flagged *superseded*. Withdrawal requires a reason and a PIN.
 
-Every action is written to the append-only `court_report_events` signature trail and the system audit log. The seed includes one issued report (`GPS-CCU-CR-2026-0001`, case 0001) and one draft (case 0005).
+Every action is written to the append-only `court_report_events` signature trail and the system audit log. The seed includes past issued reports from the history, one issued report on the business-email-compromise scenario case and one draft on the SIM-swap case.
 
 > The report template follows common expert-evidence practice and ISO/IEC 17025 §7.8 reporting requirements. Have the declaration wording and format reviewed by the Attorney-General's Department or your prosecutors before relying on it in proceedings. In production, set `PUBLIC_BASE_URL` to the lab's real verification address so the QR codes resolve.
 

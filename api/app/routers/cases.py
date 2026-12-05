@@ -12,7 +12,7 @@ STALE_DAYS = 5
 
 CASE_LIST_SQL = """
 SELECT c.id, c.case_number, c.title, c.discipline::text AS discipline, c.priority, c.status::text AS status,
-       c.requesting_agency, c.offence, c.created_at, c.updated_at, c.closed_at,
+       c.requesting_agency, c.offence, c.created_at, c.created_by, c.updated_at, c.closed_at,
        lead.user_id AS lead_id, lu.full_name AS lead_name, lu.badge_number AS lead_badge,
        (SELECT json_agg(json_build_object('id', su.id, 'name', su.full_name, 'badge', su.badge_number))
           FROM case_assignments s JOIN users su ON su.id = s.user_id
@@ -137,7 +137,8 @@ class CaseIn(BaseModel):
 def create_case(body: CaseIn, user: dict = Depends(require("cases.create"))):
     if body.lead_officer_id and not has(user, "cases.assign") and body.lead_officer_id != str(user["id"]):
         forbid(user, "assign other officers at intake")
-    lead = body.lead_officer_id or (str(user["id"]) if user["role"] == "DEFR" else None)
+    # Officers without assign rights may only name themselves as lead (or leave it for the Lab Manager)
+    lead = body.lead_officer_id or None
     try:
         with db.tx() as cur:
             cur.execute("""INSERT INTO cases (case_number, title, description, discipline, priority, requesting_agency,
@@ -182,7 +183,7 @@ def get_case(case_id: str, user: dict = Depends(require("cases.read_all", "cases
                        WHERE a.case_id = %s ORDER BY a.assigned_at, a.id""", (case_id,))
         case["assignments"] = cur.fetchall()
         cur.execute("""SELECT e.id, e.exhibit_number, e.category, e.make, e.model, e.status, e.reprocessing_status,
-                              e.seal_intact, e.requires_faraday
+                              e.seal_intact, e.requires_faraday, e.intake_photo_uri IS NOT NULL AS has_photo
                        FROM exhibits e WHERE e.case_id = %s ORDER BY e.exhibit_number""", (case_id,))
         case["exhibits"] = cur.fetchall()
         if has(user, "worklog.read"):
