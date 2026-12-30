@@ -17,21 +17,16 @@ services:
       timeout: 3s
       retries: 30
 
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
-    env_file: .env.local
-    ports: ["9000:9000", "9001:9001"]
-    volumes: [miniodata:/data]
-
   api:
     build: { context: ., dockerfile: api/Dockerfile }
     env_file: .env.local
+    environment:
+      STORAGE_BACKEND: filesystem
+      FS_STORE_PATH: /srv/local_evidence_store
     ports: ["8000:8000"]
     volumes: ["./local_evidence_store:/srv/local_evidence_store"]
     depends_on:
       db: { condition: service_healthy }
-      minio: { condition: service_started }
 
   web:
     build: ./web
@@ -40,4 +35,3 @@ services:
 
 volumes:
   pgdata:
-  miniodata:
